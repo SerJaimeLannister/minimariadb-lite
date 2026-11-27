@@ -22,6 +22,9 @@ export COPYFILE_DISABLE=1
 
 ARCH=${1:?usage: root.sh ARCH OUT}
 OUT=${2:?usage: root.sh ARCH OUT}
+# Trimming changes into the temporary root; keep relative outputs anchored
+# to the caller's directory.
+case $OUT in /*) ;; *) OUT=$PWD/$OUT ;; esac
 
 die() { echo "root.sh: $*" >&2; exit 1; }
 for c in curl jq tar xz; do command -v $c >/dev/null || die "needs $c"; done
