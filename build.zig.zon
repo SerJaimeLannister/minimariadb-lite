@@ -1,7 +1,7 @@
 .{
-    .name = .minipg,
-    .version = "0.4.0",
-    .fingerprint = 0xf19c55893363b708,
+    .name = .minimariadb,
+    .version = "0.1.0",
+    .fingerprint = 0x81fd51f36a5427b2,
     .minimum_zig_version = "0.16.0",
     .dependencies = .{
         // hyper9 as a git submodule: its build.zig.zon leaves drawterm's

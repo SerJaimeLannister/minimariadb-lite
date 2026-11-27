@@ -1,5 +1,5 @@
-//! The server's log: Postgres's stdout and stderr, kept in a capped window
-//! in memory (what `minipg logs` shows), written in full to a log file, and
+//! The server's log: MariaDB's stdout and stderr, kept in a capped window
+//! in memory (what `minimariadb logs` shows), written in full to a log file, and
 //! echoed to the terminal when `serve` runs in the foreground.
 
 const std = @import("std");
@@ -66,10 +66,10 @@ pub const Log = struct {
         return l.total;
     }
 
-    /// Writes a line of minipg's own to the log.
+    /// Writes a line of minimariadb's own to the log.
     pub fn note(l: *Log, comptime fmt: []const u8, args: anytype) void {
         var buf: [1024]u8 = undefined;
-        const s = std.fmt.bufPrint(&buf, "minipg: " ++ fmt ++ "\n", args) catch return;
+        const s = std.fmt.bufPrint(&buf, "minimariadb: " ++ fmt ++ "\n", args) catch return;
         l.put(s);
     }
 

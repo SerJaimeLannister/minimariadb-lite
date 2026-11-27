@@ -127,7 +127,7 @@ pub const Client = struct {
 
         const w = &r.tls.writer;
         const path = try std.fmt.allocPrint(arena, "{f}", .{uri.fmt(.{ .path = true, .query = true })});
-        try w.print("GET {s} HTTP/1.1\r\nHost: {s}\r\nUser-Agent: minipg\r\nConnection: close\r\n", .{ if (path.len == 0) "/" else path, host });
+        try w.print("GET {s} HTTP/1.1\r\nHost: {s}\r\nUser-Agent: minimariadb\r\nConnection: close\r\n", .{ if (path.len == 0) "/" else path, host });
         for (headers) |h| try w.print("{s}: {s}\r\n", .{ h.name, h.value });
         try w.writeAll("\r\n");
         try w.flush();

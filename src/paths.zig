@@ -1,20 +1,20 @@
-//! Where minipg keeps things outside the .pgdb: runtime state (run.json,
-//! the control socket), logs, and the root cache. The .pgdb itself holds
+//! Where minimariadb keeps things outside the .mariadb: runtime state (run.json,
+//! the control socket), logs, and the root cache. The .mariadb itself holds
 //! only data and config.
 //!
 //!   what        Linux                                macOS
-//!   runtime     $XDG_RUNTIME_DIR/minipg/<key>/       $TMPDIR/minipg-$UID/<key>/
-//!   logs        ~/.local/state/minipg/logs/<key>.log ~/Library/Logs/minipg/<key>.log
-//!   roots       ~/.cache/minipg/roots/<digest>/      ~/Library/Caches/minipg/roots/<digest>/
+//!   runtime     $XDG_RUNTIME_DIR/minimariadb/<key>/       $TMPDIR/minimariadb-$UID/<key>/
+//!   logs        ~/.local/state/minimariadb/logs/<key>.log ~/Library/Logs/minimariadb/<key>.log
+//!   roots       ~/.cache/minimariadb/roots/<digest>/      ~/Library/Caches/minimariadb/roots/<digest>/
 //!
 //!   what        Windows
-//!   runtime     %LOCALAPPDATA%\minipg\run\<key>\
-//!   logs        %LOCALAPPDATA%\minipg\logs\<key>.log
-//!   roots       %LOCALAPPDATA%\minipg\roots\<digest>\
+//!   runtime     %LOCALAPPDATA%\minimariadb\run\<key>\
+//!   logs        %LOCALAPPDATA%\minimariadb\logs\<key>.log
+//!   roots       %LOCALAPPDATA%\minimariadb\roots\<digest>\
 //!
-//! <key> is a hash of the .pgdb directory's device and inode (on Windows,
+//! <key> is a hash of the .mariadb directory's device and inode (on Windows,
 //! its volume and file index), so it follows the directory through
-//! renames. Linux falls back to ~/.cache/minipg/run/ without
+//! renames. Linux falls back to ~/.cache/minimariadb/run/ without
 //! XDG_RUNTIME_DIR, and honors XDG_STATE_HOME and XDG_CACHE_HOME. Runtime
 //! directories are mode 0700; on Windows, %LOCALAPPDATA% is already the
 //! user's own.
@@ -26,9 +26,9 @@ const sys = @import("sys.zig");
 const Environ = std.process.Environ;
 
 pub const Dirs = struct {
-    /// Parent of the per-.pgdb runtime directories.
+    /// Parent of the per-.mariadb runtime directories.
     runtime: []const u8,
-    /// Directory of per-.pgdb log files.
+    /// Directory of per-.mariadb log files.
     logs: []const u8,
     /// The root cache.
     roots: []const u8,
@@ -54,34 +54,34 @@ pub fn dirs(arena: std.mem.Allocator, env: *const Environ.Map) !Dirs {
     if (sys.is_windows) {
         const local = get(env, "LOCALAPPDATA") orelse return error.NoHomeDir;
         return .{
-            .runtime = try std.fs.path.join(arena, &.{ local, "minipg", "run" }),
-            .logs = try std.fs.path.join(arena, &.{ local, "minipg", "logs" }),
-            .roots = try std.fs.path.join(arena, &.{ local, "minipg", "roots" }),
+            .runtime = try std.fs.path.join(arena, &.{ local, "minimariadb", "run" }),
+            .logs = try std.fs.path.join(arena, &.{ local, "minimariadb", "logs" }),
+            .roots = try std.fs.path.join(arena, &.{ local, "minimariadb", "roots" }),
         };
     }
     const home = get(env, "HOME") orelse return error.NoHomeDir;
     if (builtin.os.tag == .macos) {
         const tmp = get(env, "TMPDIR") orelse "/tmp";
         return .{
-            .runtime = try std.fmt.allocPrint(arena, "{s}/minipg-{d}", .{ std.mem.trimEnd(u8, tmp, "/"), std.c.getuid() }),
-            .logs = try std.fs.path.join(arena, &.{ home, "Library/Logs/minipg" }),
-            .roots = try std.fs.path.join(arena, &.{ home, "Library/Caches/minipg/roots" }),
+            .runtime = try std.fmt.allocPrint(arena, "{s}/minimariadb-{d}", .{ std.mem.trimEnd(u8, tmp, "/"), std.c.getuid() }),
+            .logs = try std.fs.path.join(arena, &.{ home, "Library/Logs/minimariadb" }),
+            .roots = try std.fs.path.join(arena, &.{ home, "Library/Caches/minimariadb/roots" }),
         };
     }
     const cache = get(env, "XDG_CACHE_HOME") orelse try std.fs.path.join(arena, &.{ home, ".cache" });
     const state = get(env, "XDG_STATE_HOME") orelse try std.fs.path.join(arena, &.{ home, ".local/state" });
     const runtime = if (get(env, "XDG_RUNTIME_DIR")) |r|
-        try std.fs.path.join(arena, &.{ r, "minipg" })
+        try std.fs.path.join(arena, &.{ r, "minimariadb" })
     else
-        try std.fs.path.join(arena, &.{ cache, "minipg/run" });
+        try std.fs.path.join(arena, &.{ cache, "minimariadb/run" });
     return .{
         .runtime = runtime,
-        .logs = try std.fs.path.join(arena, &.{ state, "minipg/logs" }),
-        .roots = try std.fs.path.join(arena, &.{ cache, "minipg/roots" }),
+        .logs = try std.fs.path.join(arena, &.{ state, "minimariadb/logs" }),
+        .roots = try std.fs.path.join(arena, &.{ cache, "minimariadb/roots" }),
     };
 }
 
-/// The key for a .pgdb directory: its device and inode, hashed.
+/// The key for a .mariadb directory: its device and inode, hashed.
 pub fn key(arena: std.mem.Allocator, dir: []const u8) ![]const u8 {
     const z = try arena.dupeZ(u8, dir);
     var h: std.hash.Wyhash = .init(0);

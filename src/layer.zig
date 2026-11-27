@@ -127,6 +127,12 @@ fn safe(name: []const u8) bool {
 
 /// Applies one layer to `dest`.
 pub fn apply(gpa: std.mem.Allocator, io: Io, dest: Io.Dir, tar: *Io.Reader) !void {
+    return applyExcept(gpa, io, dest, tar, null);
+}
+
+/// Applies one layer to `dest`, leaving out the entries whose names `skip`
+/// takes (apk.zig skips a package's control files this way).
+pub fn applyExcept(gpa: std.mem.Allocator, io: Io, dest: Io.Dir, tar: *Io.Reader, skip: ?*const fn (name: []const u8) bool) !void {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     var t: Reader = .{ .r = tar, .arena = arena_state.allocator() };
@@ -134,6 +140,7 @@ pub fn apply(gpa: std.mem.Allocator, io: Io, dest: Io.Dir, tar: *Io.Reader) !voi
     var links: std.ArrayList(Link) = .empty;
     while (try t.next()) |e| {
         if (e.name.len == 0) continue;
+        if (skip) |takes| if (takes(e.name)) continue;
         if (!safe(e.name)) return error.UnsafePath;
         const dir = std.fs.path.dirname(e.name);
         const base = std.fs.path.basename(e.name);

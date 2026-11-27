@@ -1,33 +1,30 @@
-# Web demo
+# Browser demo
 
-A page that runs minipg in the browser. It opens a busybox shell with
-`minipg` on PATH, and Postgres 18 for 386 Linux runs on h9's browser host
-(v86 in a Web Worker). It uses the Linux build (`-Dhost=linux`), where
-Postgres serves on its unix socket alone, because the page has no TCP.
+The browser demo runs the 386 MariaDB 11.8 root in a worker using hyper9 and
+v86. It uses the socket-only Linux build; its files are lost on reload.
 
 ```sh
-make root ARCH=386     # assets/root-386.tar.xz
-make web NODE=node24   # .zig-out/web
-cd .zig-out/web && python3 -m http.server
+(cd deps/hyper9 && sh scripts/fetch.sh v86)
+make web
+python3 -m http.server --directory .zig-out/web
 ```
 
-Any static server works. The page needs JavaScript Promise Integration
-(Chrome 137 or later). It downloads about 24 MB of root (minipg.h9a.gz)
-plus h9.wasm.
+Open `http://localhost:8000` in Chrome 137 or later with JSPI support.
+Click **Run demo query**, or enter `minimariadb app.mariadb "SELECT VERSION()"`
+in the terminal. The first call initializes the database.
+`web/test.mjs` tests the page with Playwright and Chromium.
 
-- `build.sh` makes it all: h9's browser host from deps/hyper9 (or `H9`),
-  minipg for x86-linux-musl, a template cluster made by running
-  `minipg init` under h9-node, a trimmed root, and xterm.js from npm.
-- `trim.sh` cuts the postgres:18-alpine root down to what the demo runs.
-  It keeps Postgres, the tools minipg runs, and their libraries, and
-  drops ICU's data and the symlinks.
-- `profile.sh` is the login shell's banner.
-- `index.html` is the page. Its terminal is a tty to the guest, so psql
-  and the shell edit lines themselves.
+## Publish on GitHub Pages
 
-`minipg init` copies the template rather than running initdb, which
-takes about 9s instead of 31s under v86.
+1. Push this repo to GitHub and enable Actions if prompted.
+2. Go to **Settings → Pages → Build and deployment** and set **Source** to
+   **GitHub Actions**. No `gh-pages` branch is needed.
+3. In **Actions → pages**, click **Run workflow** on `main`. Future pushes to
+   `main` rebuild and deploy automatically.
+4. Open the URL in the deploy job summary. The landing page is at the site
+   root and the interactive demo is at `demo/`.
 
-`.github/workflows/pages.yml` builds this on every push to main, tests
-it in Chromium with `web/test.mjs`, and publishes it under `demo/` of
-the project page (`site/index.html`) on GitHub Pages.
+The workflow builds Alpine's 386 root, runs SQL in headless Chromium, and
+deploys only on success. To use another static host, publish `.zig-out/web/`
+as a directory, not just `index.html`: it needs the WASM, worker, xterm and root
+archive files beside it. Serve over HTTP(S), not `file://`.

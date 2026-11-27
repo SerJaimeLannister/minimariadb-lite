@@ -1,5 +1,5 @@
-//! The few hyper9 types minipg uses, for the Linux build (`-Dhost=linux`),
-//! where minipg runs inside the Postgres image and starts Postgres and its
+//! The few hyper9 types minimariadb uses, for the Linux build (`-Dhost=linux`),
+//! where minimariadb runs inside the MariaDB root and starts MariaDB and its
 //! tools as ordinary processes instead of h9 machines. vm.zig does the
 //! running; this only gives host.zig, server.zig and commands.zig the same
 //! names, so they build either way.

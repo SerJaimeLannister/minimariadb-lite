@@ -1,4 +1,4 @@
-//! What every command gets: allocators, io, the environment and minipg's
+//! What every command gets: allocators, io, the environment and minimariadb's
 //! directories.
 
 const std = @import("std");
@@ -12,9 +12,9 @@ pub const Ctx = struct {
     dirs: paths.Dirs,
     version: []const u8,
 
-    /// Prints a message to stderr, prefixed with `minipg: `.
+    /// Prints a message to stderr, prefixed with `minimariadb: `.
     pub fn warn(_: Ctx, comptime fmt: []const u8, args: anytype) void {
-        std.debug.print("minipg: " ++ fmt ++ "\n", args);
+        std.debug.print("minimariadb: " ++ fmt ++ "\n", args);
     }
 
     /// Prints a message to stderr and returns exit code 1.

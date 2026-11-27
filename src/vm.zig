@@ -1,9 +1,9 @@
-//! h9 machines: the server machine that runs Postgres over a .pgdb, and the
-//! short-lived tool machines that run psql, pg_dump and the rest against
-//! it over loopback. Both use the same root; writes outside the machine's
-//! cwd go to an overlay in memory and vanish when it exits.
+//! h9 machines: the server machine that runs MariaDB over a .mariadb, and the
+//! short-lived tool machines that run mariadb, mariadb-dump and the rest
+//! against it over loopback. Both use the same root; writes outside the
+//! machine's cwd go to an overlay in memory and vanish when it exits.
 //!
-//! The Linux build (`-Dhost=linux`) runs inside the Postgres image, so the
+//! The Linux build (`-Dhost=linux`) runs inside the MariaDB root, so the
 //! same two runs are ordinary processes there: the server in its own
 //! process group with its output in the log, and a tool in the
 //! foreground with the caller's terminal.
@@ -15,15 +15,15 @@ const host = @import("host.zig");
 const root_mod = @import("roots.zig");
 const sys = @import("sys.zig");
 
-/// The .pgdb directory as the server sees it: the machine's cwd, or in the
+/// The .mariadb directory as the server sees it: the machine's cwd, or in the
 /// Linux build the directory itself.
-pub fn guestPgdb(arena: std.mem.Allocator, pgdb: []const u8) ![]const u8 {
-    return if (native) arena.dupe(u8, pgdb) else "/mnt/term/cwd";
+pub fn guestInstance(arena: std.mem.Allocator, instance: []const u8) ![]const u8 {
+    return if (native) arena.dupe(u8, instance) else "/mnt/term/cwd";
 }
 
-/// Postgres's data directory: `pgdata` in the .pgdb.
-pub fn guestPgdata(arena: std.mem.Allocator, pgdb: []const u8) ![]const u8 {
-    return std.fmt.allocPrint(arena, "{s}/pgdata", .{try guestPgdb(arena, pgdb)});
+/// MariaDB's data directory: `data` in the .mariadb.
+pub fn guestDataDir(arena: std.mem.Allocator, instance: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(arena, "{s}/data", .{try guestInstance(arena, instance)});
 }
 
 /// Guest memory for the server machine (the POC's figure).
@@ -58,8 +58,8 @@ pub fn exitCode(status: h9.Status) u8 {
 }
 
 /// The backend machines run on. h9's `auto` never picks its native
-/// backend, which isn't a security boundary against a hostile guest. minipg
-/// runs only the image's own Postgres binaries, so where there's no
+/// backend, which isn't a security boundary against a hostile guest. minimariadb
+/// runs only the root's own MariaDB binaries, so where there's no
 /// hypervisor it asks for native, as Linux CI runners and containers need.
 pub fn backend() h9.vmm.BackendKind {
     if (h9.vmm.whyUnavailable(.auto) == null) return .auto;
@@ -73,13 +73,14 @@ fn unavailable(err: anyerror) []const u8 {
 
 pub const ServerRun = struct {
     root: root_mod.Root,
-    /// The .pgdb directory, absolute and resolved.
-    pgdb: []const u8,
+    /// The .mariadb directory, absolute and resolved.
+    instance: []const u8,
     env: []const h9.EnvVar,
-    /// The program: the image's entrypoint unless said otherwise.
-    prog: []const u8 = "/usr/local/bin/docker-entrypoint.sh",
+    /// The program: the root's shell, which runs the supervisor in
+    /// server.zig over MariaDB.
+    prog: []const u8 = "/bin/sh",
     argv: []const []const u8,
-    /// Receives Postgres's stdout and stderr.
+    /// Receives MariaDB's stdout and stderr.
     log: *std.Io.Writer,
     signals: *h9.Machine.Signals,
     /// The machine's console input, if any.
@@ -94,7 +95,7 @@ pub const RunResult = struct {
     stuck: bool = false,
 };
 
-/// Runs Postgres in a server machine until it exits.
+/// Runs MariaDB in a server machine until it exits.
 pub fn runServer(gpa: std.mem.Allocator, io: std.Io, arena: std.mem.Allocator, r: ServerRun) RunResult {
     return if (native) runServerProcess(io, arena, r) else runServerMachine(gpa, io, arena, r);
 }
@@ -103,13 +104,13 @@ fn runServerMachine(gpa: std.mem.Allocator, io: std.Io, arena: std.mem.Allocator
     const opts: h9.Machine.Options = .{
         .backend = backend(),
         .linux_root = sys.kernPath(arena, r.root.dir) catch r.root.dir,
-        .cwd = sys.kernPath(arena, r.pgdb) catch r.pgdb,
+        .cwd = sys.kernPath(arena, r.instance) catch r.instance,
         .env = r.env,
         .guest_tools = false,
         .builtin = .off,
         .console_tty = false,
         .policy = .{
-            // Postgres listens on the host's own ports.
+            // MariaDB listens on the host's own ports.
             .net = .enable,
             .cwd_writable = true,
             .memory = server_memory,
@@ -138,7 +139,7 @@ pub const ToolRun = struct {
     in: ?*host.Stdin = null,
 };
 
-/// Runs a tool such as psql in a fresh machine with the caller's stdio,
+/// Runs a tool such as mariadb in a fresh machine with the caller's stdio,
 /// and returns its exit code.
 pub fn runTool(gpa: std.mem.Allocator, io: std.Io, env_map: *const std.process.Environ.Map, r: ToolRun) !u8 {
     return if (native) runToolProcess(io, env_map, r) else runToolMachine(gpa, io, env_map, r);
@@ -191,7 +192,7 @@ fn runToolMachine(gpa: std.mem.Allocator, io: std.Io, env_map: *const std.proces
         },
     };
     var machine = h9.Machine.init(gpa, io, opts) catch |err| {
-        std.debug.print("minipg: cannot create a machine: {s} ({t})\n", .{ unavailable(err), err });
+        std.debug.print("minimariadb: cannot create a machine: {s} ({t})\n", .{ unavailable(err), err });
         return 1;
     };
     defer machine.deinit();
@@ -202,11 +203,11 @@ fn runToolMachine(gpa: std.mem.Allocator, io: std.Io, env_map: *const std.proces
         }
         switch (err) {
             error.NotFound => {
-                std.debug.print("minipg: {s}: not found in the Postgres root\n", .{r.argv[0]});
+                std.debug.print("minimariadb: {s}: not found in the MariaDB root\n", .{r.argv[0]});
                 return 127;
             },
             else => {
-                std.debug.print("minipg: {s}: {s}\n", .{ r.argv[0], if (machine.err_msg.len > 0) machine.err_msg else @errorName(err) });
+                std.debug.print("minimariadb: {s}: {s}\n", .{ r.argv[0], if (machine.err_msg.len > 0) machine.err_msg else @errorName(err) });
                 return 1;
             },
         }
@@ -261,7 +262,7 @@ fn pumpOut(fd: std.posix.fd_t, w: *std.Io.Writer) void {
 fn pumpIn(r: *std.Io.Reader, fd: std.posix.fd_t) void {
     defer _ = std.c.close(fd);
     // A write after the process has exited fails with EPIPE; SIGPIPE,
-    // which is this thread's, stays blocked rather than ending minipg.
+    // which is this thread's, stays blocked rather than ending minimariadb.
     var set = std.posix.sigemptyset();
     std.posix.sigaddset(&set, .PIPE);
     std.posix.sigprocmask(std.posix.SIG.BLOCK, &set, null);
@@ -299,7 +300,7 @@ fn runServerProcessImpl(io: std.Io, arena: std.mem.Allocator, r: ServerRun) !Run
     const in: ?[2]std.posix.fd_t = if (r.in != null) try pipeCloexec() else null;
     var child = std.process.spawn(io, .{
         .argv = argv,
-        .cwd = .{ .path = r.pgdb },
+        .cwd = .{ .path = r.instance },
         .environ_map = &env,
         .stdin = if (in) |p| .{ .file = fileOf(p[0]) } else .ignore,
         .stdout = .{ .file = fileOf(out[1]) },
@@ -358,10 +359,10 @@ fn runToolProcess(io: std.Io, env_map: *const std.process.Environ.Map, r: ToolRu
             _ = std.c.close(fd);
         };
         if (err == error.FileNotFound) {
-            std.debug.print("minipg: {s}: not found\n", .{r.argv[0]});
+            std.debug.print("minimariadb: {s}: not found\n", .{r.argv[0]});
             return 127;
         }
-        std.debug.print("minipg: {s}: {t}\n", .{ r.argv[0], err });
+        std.debug.print("minimariadb: {s}: {t}\n", .{ r.argv[0], err });
         return 1;
     };
     var in_thread: ?std.Thread = null;
@@ -369,7 +370,7 @@ fn runToolProcess(io: std.Io, env_map: *const std.process.Environ.Map, r: ToolRu
         _ = std.c.close(p[0]);
         in_thread = try std.Thread.spawn(.{}, pumpIn, .{ &r.in.?.interface, p[1] });
     }
-    // The terminal's Ctrl-C reaches the tool, in the foreground; minipg
+    // The terminal's Ctrl-C reaches the tool, in the foreground; minimariadb
     // only waits, as a shell does.
     const ignore: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.IGN }, .mask = std.posix.sigemptyset(), .flags = 0 };
     var old: [2]std.posix.Sigaction = undefined;

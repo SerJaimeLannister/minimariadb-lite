@@ -1,0 +1,385 @@
+diff --git a/design/0018-linux-personality.md b/design/0018-linux-personality.md
+index 7928810..3f51dcf 100644
+--- a/design/0018-linux-personality.md
++++ b/design/0018-linux-personality.md
+@@ -391,3 +391,10 @@ Cases:
+   - Still open: Wine has no display driver here, so it runs console programs only (a `winedraw.drv` user driver over devdraw is the likely way to windows), and `pwritev2` and `userfaultfd` are `ENOSYS`, which Wine falls back from.
+ - 2026-11-09: No `--debug` flag was built. An absent call shows up in `--trace` instead, as `= -ENOSYS (absent)`, or `(unknown)` for a number outside the table. The Proposal's two `--debug` mentions, for absent calls and for a fault past `--memory`, have nothing behind them.
+ - 2026-11-09: Private file mappings were read whole at `mmap`, so each process paid for every page of every shared library it loaded, about 400 MB for a WebKitGTK process, though it touches far less. They're now filled chunk by chunk as the Proposal planned: a private file mapping not overlaid on shared pages keeps a reference to the file's channel (`kc.chanGet`, so the fd can be closed), and a chunk's pages in it are read from the file when the chunk is allocated, on a fault or a syscall's touch (`Vma.src`, `Mm.populate`). The parts that fall in chunks allocated already are read at `mmap`. `MADV_DONTNEED` reads such pages from the file again, as Linux does, rather than zeroing them, and `mremap` keeps the file offset, so a grown mapping reads on into the file. [webframe](https://github.com/tractordev/webframe)'s hello example went from about 4.3 s to 3.7 s on the native backend in a release build, with about 1 GB read across its processes instead of about 1.6 GB.
++- 2026-11-26: MariaDB (`mariadbd` 11.8, a threaded InnoDB server) found five gaps.
++  - `SCTLR_EL1.UCI` wasn't set, so a cache-maintenance instruction from EL0 (`DC CIVAC`, which `mariadbd` runs at start-up) trapped, and the shim's generic fault killed the process with `SIGSEGV`. Linux sets the bit, so the host's value does too (`pt_arm64.SCTLR`).
++  - A dirfd-relative name starting with `#` was walked by Plan 9's `namec`, which reads that as a device. MariaDB keeps its temporary tables in files named `#sql-…`, opened on a directory fd; the walk reached the device's root and the server followed a null pointer on the error path. `at` now puts `./` in front of such a name.
++  - A file in the upper layer of an overlay whose stat is longer than `dirchanstat`'s first try (a name long enough, such as `#sql-temptable-<pid>-<tid>-<n>.MAI` in `/var/tmp`) failed `lseek(SEEK_END)`, which MariaDB does when it opens one: `ovstat` raised `stat buffer too small` instead of returning the size needed in the first two bytes, as `convD2M` and `mntstat` do for `dirchanstat` to grow from. Through `attr.errno` it came out as `EIO`. `ovstat` now only errors on a buffer shorter than the count.
++
++  - `msync` did nothing. MariaDB's two-phase commit coordinator keeps `tc.log` in a `MAP_SHARED` file mapping and makes its header and XID pages durable with `msync(MS_SYNC)`; with nothing written back, a killed server left the file all zeros on the host, and the next start failed with `Bad magic header in tc log`. `msync` now writes the shared file pages of its range back (`Mm.eachSharedFile`), syncing their files for `MS_SYNC`, and checks its flags as Linux does.
++  - `mmap` took `MAP_SHARED_VALIDATE` for `MAP_SHARED` and ignored `MAP_SYNC`. InnoDB probes for persistent memory with `PROT_READ|PROT_WRITE, MAP_SHARED_VALIDATE|MAP_SYNC`; the mapping succeeded, so it closed `ib_logfile0` and kept the redo log in the mapping alone, flushing cache lines for persistence, where h9's pages are memory in the host process, written to the file only as the mapping goes. A killed server lost every committed transaction, and a clean stop kept them. Linux fails `MAP_SYNC` on anything but a DAX file with `EOPNOTSUPP`, so a `MAP_SHARED_VALIDATE` mapping with a flag outside the legacy set fails that way now, and InnoDB writes the log with `pwrite` and `fsync`.
+diff --git a/design/0049-linux-threads.md b/design/0049-linux-threads.md
+index 6bf65c6..4402259 100644
+--- a/design/0049-linux-threads.md
++++ b/design/0049-linux-threads.md
+@@ -149,3 +149,4 @@ Demo: a Go program built with `GOOS=linux GOARCH=arm64` runs natively on HVF.
+   - The block hook is always installed. A busybox `sh` loop counting to 300,000 on arm64 took 96–102 s with it and 83–86 s without, about 15% slower; installing it only while a process has more than one thread is the follow-up named in Open issues.
+   - The 9front Go case that spins four goroutines on `--cpus 1` is slow on the emulator before and after this work (13–50 s here against its 30 s limit): the `--cpus` slot, unlike the guest lock, isn't time-sliced, so a spinner holds it until its next syscall.
+ - 2026-11-08: A thread's children are now the group's, as on Linux. Go's `os/exec` forks on one thread and waits on whichever thread the goroutine runs on next, so `go build` failed with "waitid: no child processes". A thread is forked with `RFLXTHREAD` (an h9 flag beside `RFNOWAIT`), which gives it the leader as its waiter: its forks are the leader's children, with the leader's pid as their parent, and its Linux waits read the leader's wait records. Several threads can wait at once, each sleeping on its own `Rendez` on the leader's list and woken whenever a record or child count changes, and each takes only a record that matches its pid (`h9_linux_await` in `src/kern/linux.c`). `waitid` takes `WNOWAIT`, which leaves the record for the `wait4` Go makes next. A process-group wait still keeps a record it doesn't want in its own thread's list. A thread joins its group before its kernel process exists, so an `exit_group` in that window posted its kill note to nothing, and on HVF the new thread ran on and its group never ended; a new thread now checks whether its group is ending before it first runs. If the leader ends with `pthread_exit` while other threads go on, their children's records are lost, since the leader's kernel process is gone.
++- 2026-11-26: A process's signal that every thread blocks stayed pending on the leader, where a `sigwait` never saw it. MariaDB's signal thread waits for `SIGTERM` with every signal blocked, and the server wouldn't shut down. `rt_sigtimedwait` records the set it sleeps for (`sig.State.waiting`), and `Group.unblocked` picks such a thread after the ones that don't block the signal, as Linux unblocks the set for that sleep (`do_sigtimedwait`). The note goes to it as a thread's, which `sigtimedwait` drains into pending and returns as `EINTR`; the guest's libc retries and takes the signal.
+diff --git a/src/kern/devoverlay.c b/src/kern/devoverlay.c
+index 96f8376..df8f5c0 100644
+--- a/src/kern/devoverlay.c
++++ b/src/kern/devoverlay.c
+@@ -1781,8 +1781,15 @@ ovstat(Chan *c, uchar *db, int n)
+ 		refresh(c);
+ 	if(o->node != nil && !o->lopen){
+ 		node2dir(c, o->node, &d);
++		/*
++		 * As convD2M and mntstat do it: too small a buffer gets the
++		 * size it needs in its first two bytes and BIT16SZ back, for
++		 * dirchanstat to grow from. Erroring here failed seek(2) to
++		 * the end of a file in the upper layer whose stat outgrew
++		 * dirchanstat's first try (a long name).
++		 */
+ 		r = convD2M(&d, db, n);
+-		if(r <= BIT16SZ)
++		if(r < BIT16SZ)
+ 			error(Eshortstat);
+ 	}else
+ 		r = devtab[o->lower->type]->stat(o->lower, db, n);
+diff --git a/src/linux/mm.zig b/src/linux/mm.zig
+index 9725658..0ecc70a 100644
+--- a/src/linux/mm.zig
++++ b/src/linux/mm.zig
+@@ -1285,6 +1285,38 @@ pub const Mm = struct {
+         return .{ .pages = c.pages, .off = off };
+     }
+ 
++    /// Calls `f` with the pages under each MAP_SHARED file mapping in
++    /// [start, end), which a mapping could have written: what msync writes
++    /// back (shmfile.zig). A chunk's own pages come once, and each of the
++    /// file pages overlaid on it (a fixed mapping) once.
++    pub fn eachSharedFile(m: *Mm, start: u64, end: u64, ctx: anytype, comptime f: fn (@TypeOf(ctx), *Pages) void) void {
++        m.lockSpin();
++        defer m.lock.unlock();
++        for (m.vmas.items) |v| {
++            if (!v.shared or v.kind != .file or v.pad or v.end <= start or v.start >= end) continue;
++            var at = @max(v.start, start);
++            const hi = @min(v.end, end);
++            while (at < hi) {
++                const ci = at / chunk_size;
++                const next = @min(hi, (ci + 1) * chunk_size);
++                if (m.chunks.get(ci)) |c| {
++                    const from = at - ci * chunk_size;
++                    const to = next - ci * chunk_size;
++                    var laid: u64 = 0;
++                    for (c.overlays.items) |o| {
++                        const lo = @max(o.lo, from);
++                        const up = @min(o.hi, to);
++                        if (lo >= up) continue;
++                        laid += up - lo;
++                        f(ctx, o.pages);
++                    }
++                    if (laid < to - from) f(ctx, c.pages);
++                }
++                at = next;
++            }
++        }
++    }
++
+     /// Bytes of guest memory allocated.
+     pub fn bytes(m: *const Mm) u64 {
+         return m.allocated.load(.acquire);
+diff --git a/src/linux/shmfile.zig b/src/linux/shmfile.zig
+index b9b8e58..db37114 100644
+--- a/src/linux/shmfile.zig
++++ b/src/linux/shmfile.zig
+@@ -13,8 +13,11 @@
+ //! written back to the file, through the file itself, posted in #s when
+ //! a mapping that could write them came, so a file removed while mapped
+ //! (shm_open then unlink, memfd_create) keeps them for the processes
+-//! that still have it open; msync doesn't wait for that, since other
+-//! processes see the pages already. Writes from outside the Linux
++//! that still have it open. `msync` writes a mapping's pages back too
++//! (`sync`), and syncs the file for MS_SYNC: Linux flushes a dirty
++//! mapping's pages in its own time, so a program can record in one what
++//! it relies on finding after a crash, as MariaDB's transaction
++//! coordinator log does. Writes from outside the Linux
+ //! layer (9front programs, the host) don't reach mapped pages, and the
+ //! pages beyond the file's end are kept, not SIGBUS.
+ //!
+@@ -137,7 +140,7 @@ fn released(p: *mm.Pages) void {
+     _ = table.remove(e.key);
+     _ = live.fetchSub(1, .monotonic);
+     mutex.unlock();
+-    if (e.writable) writeBack(e);
++    if (e.writable) writeBack(e, false);
+     if (e.post_len != 0) kern.remove(e.post[0..e.post_len :0]) catch {};
+     e.backend.freePages(p.mem);
+     gpa.destroy(p);
+@@ -145,8 +148,30 @@ fn released(p: *mm.Pages) void {
+     gpa.destroy(e);
+ }
+ 
+-/// Writes the pages within the file's current length back to it.
+-fn writeBack(e: *Entry) void {
++/// msync(2) on a shared file mapping: `p` is the pages a mapping in the
++/// range sits on (mm.Mm.eachSharedFile), so a mapping could have written
++/// them. They're written back now, before the last mapping goes, and the
++/// file is synced to the host's disk for MS_SYNC.
++pub fn sync(p: *mm.Pages, durable: bool) void {
++    const e: *Entry = @ptrCast(@alignCast(p.file.?));
++    lock();
++    const writable = e.writable;
++    mutex.unlock();
++    if (writable) writeBack(e, durable);
++}
++
++/// A wstat that changes nothing: what a host file system serves with its
++/// fsync of the file, as the Linux layer's fsync(2) is (sys.zig).
++fn syncFile(fd: u31) void {
++    var b: [41]u8 = undefined;
++    std.mem.writeInt(u16, b[0..2], b.len - 2, .little);
++    @memset(b[2..], 0xff);
++    _ = kern.fwstat(fd, &b) catch {};
++}
++
++/// Writes the pages within the file's current length back to it, and
++/// syncs the file if `durable`.
++fn writeBack(e: *Entry, durable: bool) void {
+     const name: [:0]const u8 = if (e.post_len != 0) e.post[0..e.post_len :0] else e.path;
+     const fd = kern.open(name, kern.OWRITE) catch kern.open(e.path, kern.ORDWR) catch return;
+     defer kern.close(fd) catch {};
+@@ -157,6 +182,7 @@ fn writeBack(e: *Entry) void {
+     if (flen <= base) return;
+     const n: usize = @intCast(@min(chunk, flen - base));
+     _ = kern.pwrite(fd, e.pages.mem[0..n], @intCast(base)) catch {};
++    if (durable) syncFile(fd);
+ }
+ 
+ /// Applies `f` to each mapped chunk overlapping [off, off+len) of the
+diff --git a/src/linux/signal.zig b/src/linux/signal.zig
+index d014cc7..ced763b 100644
+--- a/src/linux/signal.zig
++++ b/src/linux/signal.zig
+@@ -92,6 +92,10 @@ pub const State = struct {
+     altstack: AltStack = .{},
+     /// rt_sigsuspend's caller's mask, restored once a handler returns.
+     suspend_mask: ?u64 = null,
++    /// The set `rt_sigtimedwait` sleeps for, or 0. A process's signal in
++    /// it is redirected to this thread, blocked or not, as Linux unblocks
++    /// the set for that sleep (`Group.unblocked`).
++    waiting: u64 = 0,
+     /// Set while the process runs on the alternate stack.
+     on_altstack: bool = false,
+ 
+@@ -107,6 +111,7 @@ pub const State = struct {
+         for (&s.actions) |*a| a.* = if (a.handler == SIG_IGN) .{ .handler = SIG_IGN } else .{};
+         s.altstack = .{};
+         s.suspend_mask = null;
++        s.waiting = 0;
+         s.on_altstack = false;
+     }
+ 
+diff --git a/src/linux/sys.zig b/src/linux/sys.zig
+index a4e0ba9..39535e6 100644
+--- a/src/linux/sys.zig
++++ b/src/linux/sys.zig
+@@ -333,14 +333,22 @@ pub const Group = struct {
+         for (g.members.items) |q| q.sig.actions[signo] = a;
+     }
+ 
+-    /// A member other than `self` that doesn't block signo, if any.
++    /// A member other than `self` that would take signo, if any: one that
++    /// doesn't block it, or else one waiting for it in `rt_sigtimedwait`,
++    /// which blocks the signal but unblocks it for its sleep on Linux, so
++    /// a process's signal that every thread blocks reaches it (MariaDB's
++    /// signal thread).
+     pub fn unblocked(g: *Group, self: u32, signo: u32) ?u32 {
+         g.lockSpin();
+         defer g.lock.unlock();
++        const b = sig.bit(signo);
++        var waiter: ?u32 = null;
+         for (g.members.items) |q| {
+-            if (q.pid != self and load64(&q.sig.mask) & sig.bit(signo) == 0) return q.pid;
++            if (q.pid == self) continue;
++            if (load64(&q.sig.mask) & b == 0) return q.pid;
++            if (waiter == null and load64(&q.sig.waiting) & b != 0) waiter = q.pid;
+         }
+-        return null;
++        return waiter;
+     }
+ };
+ 
+@@ -844,6 +852,29 @@ fn memCall(p: *Process, s: Sys, c: Call) Err!Outcome {
+             return ret(0);
+         },
+         .mremap => return ret(try mremap(p, c.a[0], c.a[1], c.a[2], c.uint(3), c.a[4])),
++        .msync => {
++            const MS_ASYNC = 1;
++            const MS_INVALIDATE = 2;
++            const MS_SYNC = 4;
++            const flags = c.uint(2);
++            if (flags & ~@as(u32, MS_ASYNC | MS_INVALIDATE | MS_SYNC) != 0 or flags & (MS_ASYNC | MS_SYNC) == MS_ASYNC | MS_SYNC) return ret(-E.INVAL);
++            const a = std.mem.alignBackward(u64, c.a[0], page);
++            const len = std.mem.alignForward(u64, c.a[1], page);
++            if (len == 0 or a >= p.mm.lay.user_top or len > p.mm.lay.user_top - a) return ret(-E.INVAL);
++            // Pages a shared file mapping could have written are written
++            // back, and the file synced for MS_SYNC: h9 has no page cache
++            // to flush them in its own time, so MS_ASYNC is now as well.
++            // A program can then record in a mapped file what it relies on
++            // finding after a crash, as MariaDB's transaction coordinator
++            // log does (shmfile.zig).
++            const durable = flags & MS_SYNC != 0;
++            p.mm.eachSharedFile(a, a + len, durable, struct {
++                fn f(sync: bool, pages: *mm.Pages) void {
++                    shmfile.sync(pages, sync);
++                }
++            }.f);
++            return ret(0);
++        },
+         .shmat => return ret(shmat(p, @truncate(c.int(0)), c.a[1], c.uint(2))),
+         .shmdt => {
+             const v = p.mm.find(c.a[0]) orelse return ret(-E.INVAL);
+@@ -1138,12 +1169,12 @@ fn serve(p: *Process, s: Sys, c: Call, u: *const vmm.Ureg) Err!Outcome {
+         // Memory. Other threads' layout changes wait (mm.Mm.op).
+         .shmget => return ret(shmget(p, @truncate(c.int(0)), c.a[1], c.uint(2))),
+         .shmctl => return ret(try shmctl(p, @truncate(c.int(0)), c.uint(1), c.a[2])),
+-        .brk, .mmap, .munmap, .mprotect, .madvise, .mremap, .shmat, .shmdt => {
++        .brk, .mmap, .munmap, .mprotect, .madvise, .mremap, .msync, .shmat, .shmdt => {
+             p.mm.opLock(p.io);
+             defer p.mm.opUnlock(p.io);
+             return memCall(p, s, c);
+         },
+-        .msync, .mlock, .munlock, .mlockall, .munlockall, .mlock2 => return ret(0),
++        .mlock, .munlock, .mlockall, .munlockall, .mlock2 => return ret(0),
+ 
+         // Signals.
+         .rt_sigaction => return ret(try sigaction(p, c.a[0], c.a[1], c.a[2], c.a[3])),
+@@ -1703,9 +1734,21 @@ fn pathArg(p: *Process, va: u64, buf: []u8) Err![:0]u8 {
+ }
+ 
+ /// Runs `f(path)` with relative paths walked from dirfd's directory.
++/// A name starting with `#` gets "./" put in front of it: Plan 9 reads
++/// that as a device, where Linux programs have files named with a hash
++/// (MariaDB's temporary tables).
+ fn at(dirfd: i32, path: [:0]const u8, comptime T: type, f: anytype, args: anytype) kern.Error!T {
+-    if (dirfd == AT_FDCWD or (path.len > 0 and path[0] == '/')) return @call(.auto, f, args);
+-    return kc.atDir(dirfd, T, f, args);
++    var a = args;
++    var buf: [1026]u8 = undefined;
++    if (path.len > 0 and path[0] == '#' and path.len + 2 < buf.len) {
++        @memcpy(buf[0..2], "./");
++        @memcpy(buf[2..][0..path.len], path);
++        buf[path.len + 2] = 0;
++        a[0] = buf[0 .. path.len + 2 :0];
++    }
++    const rel: [:0]const u8 = a[0];
++    if (dirfd == AT_FDCWD or rel[0] == '/') return @call(.auto, f, a);
++    return kc.atDir(dirfd, T, f, a);
+ }
+ 
+ fn setFlags(p: *Process, fd: i32, f: FdFlags) void {
+@@ -3402,6 +3445,19 @@ const MAP_FIXED = 0x10;
+ const MAP_ANONYMOUS = 0x20;
+ const MAP_GROWSDOWN = 0x100;
+ const MAP_FIXED_NOREPLACE = 0x100000;
++const MAP_SHARED_VALIDATE = 3;
++
++/// The flags mmap has always taken. MAP_SHARED_VALIDATE checks the rest
++/// of its flags against them, as Linux's LEGACY_MAP_MASK does; the huge
++/// page flags and MAP_FIXED_NOREPLACE are outside it there as well.
++const legacy_map_flags: u32 = MAP_SHARED | MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS | MAP_GROWSDOWN |
++    0x0800 | // MAP_DENYWRITE
++    0x1000 | // MAP_EXECUTABLE
++    0x2000 | // MAP_LOCKED
++    0x4000 | // MAP_NORESERVE
++    0x8000 | // MAP_POPULATE
++    0x10000 | // MAP_NONBLOCK
++    0x20000; // MAP_STACK
+ 
+ /// What mmap's file mappings take their pages from: the file's shared
+ /// pages (shmfile.zig).
+@@ -3467,8 +3523,18 @@ fn mmap(p: *Process, addr: u64, len_in: u64, prot_bits: u32, flags: u32, fd: i32
+     const top = p.mm.lay.user_top;
+     if (len > top or len < len_in) return -E.NOMEM;
+     if (off % page != 0) return -E.INVAL;
+-    const shared = flags & 3 == MAP_SHARED or flags & 3 == 3;
++    const shared = flags & 3 == MAP_SHARED or flags & 3 == MAP_SHARED_VALIDATE;
+     if (flags & 3 == 0) return -E.INVAL;
++    // MAP_SHARED_VALIDATE checks the other flags, and fails the mapping on
++    // any the kernel doesn't know (EOPNOTSUPP), where MAP_SHARED ignores
++    // them. MAP_SYNC (0x80000) is one h9 doesn't have: it promises that
++    // writes to a shared file mapping are persistent memory, and h9's are
++    // pages in the host process, written to the file as a mapping goes or
++    // by msync. MariaDB probes with it, takes the mapping for persistent
++    // memory and keeps its redo log there alone, so a killed server lost
++    // every committed transaction. Refused, it writes the log with pwrite
++    // and fsync, as on any Linux file system without DAX.
++    if (flags & 3 == MAP_SHARED_VALIDATE and flags & ~legacy_map_flags != 0) return -E.OPNOTSUPP;
+     const anon = flags & MAP_ANONYMOUS != 0;
+     const prot: mm.Prot = .fromLinux(prot_bits);
+     var info: ?kc.FdInfo = null;
+@@ -3837,6 +3903,10 @@ fn sigtimedwait(p: *Process, set_va: u64, info_va: u64, ts_va: u64) Err!i64 {
+     const set = try p.readU64(set_va);
+     var ms: ?i64 = null;
+     if (ts_va != 0) ms = @divTrunc(try readTimespec(p, ts_va), std.time.ns_per_ms);
++    // While this sleeps, a process's signal in `set` that lands on a thread
++    // that blocks it is sent here as a note (`Group.unblocked`).
++    p.sig.waiting = set;
++    defer p.sig.waiting = 0;
+     while (true) {
+         if (p.sig.takeFrom(set)) |s| {
+             if (info_va != 0) {
+diff --git a/src/machine.zig b/src/machine.zig
+index 4dd7d65..4317db3 100644
+--- a/src/machine.zig
++++ b/src/machine.zig
+@@ -2568,7 +2568,8 @@ pub const Machine = struct {
+                 // process without a handler.
+                 const ns = lsig.noteSignal(text) orelse return p.keepNote(&msg);
+                 // A process's signal that this thread blocks goes to one
+-                // that doesn't, if there is one (design/0049-linux-threads.md).
++                // that doesn't, or that waits for it in sigtimedwait, if
++                // there is one (design/0049-linux-threads.md).
+                 if (ns.signo != lsig.SIGKILL and l.sig.mask & lsig.bit(ns.signo) != 0 and !lsig.isThreadNote(text)) {
+                     if (l.g.unblocked(l.pid, ns.signo)) |tid| {
+                         var nb: [32]u8 = undefined;
+diff --git a/src/vmm/pt_arm64.zig b/src/vmm/pt_arm64.zig
+index 124382b..de53c3d 100644
+--- a/src/vmm/pt_arm64.zig
++++ b/src/vmm/pt_arm64.zig
+@@ -87,7 +87,8 @@ pub const TCR: u64 = 16 | // T0SZ
+ pub const MAIR: u64 = 0xff; // attr 0: normal memory, write-back
+ 
+ pub const SCTLR: u64 = (1 << 29) | (1 << 28) | (1 << 23) | (1 << 22) | (1 << 20) | (1 << 11) | (1 << 8) | (1 << 7) | // RES1
+-    (1 << 0) | (1 << 2) | (1 << 12); // M, C, I
++    (1 << 0) | (1 << 2) | (1 << 12) | // M, C, I
++    (1 << 26); // UCI: EL0 may run DC/IC instructions, as Linux allows
+ 
+ /// CPACR_EL1: no FP/SIMD traps.
+ pub const CPACR: u64 = 3 << 20;
+diff --git a/third_party/drawterm/kern/devip-posix.c b/third_party/drawterm/kern/devip-posix.c
+index 611f81f..544ed8c 100644
+--- a/third_party/drawterm/kern/devip-posix.c
++++ b/third_party/drawterm/kern/devip-posix.c
+@@ -146,7 +146,8 @@ so_getsockname(int fd, unsigned char *laddr, unsigned short *lport)
+ void
+ so_listen(int fd)
+ {
+-	if(listen(fd, 5) < 0)
++	/* A database can receive a burst of new connections. */
++	if(listen(fd, 128) < 0)
+ 		oserror();
+ }
+ 
+diff --git a/third_party/drawterm/kern/devip-win32.c b/third_party/drawterm/kern/devip-win32.c
+index 50a7c25..a19208a 100644
+--- a/third_party/drawterm/kern/devip-win32.c
++++ b/third_party/drawterm/kern/devip-win32.c
+@@ -133,7 +133,8 @@ so_getsockname(int fd, unsigned char *laddr, unsigned short *lport)
+ void
+ so_listen(int fd)
+ {
+-	if(listen(fd, 5) < 0)
++	/* A database can receive a burst of new connections. */
++	if(listen(fd, 128) < 0)
+ 		oserror();
+ }
+ 

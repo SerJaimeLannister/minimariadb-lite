@@ -5,7 +5,8 @@
 /.local
 /dist
 /data
-/minipg
+/minimariadb
+/minimariadb.exe
 /assets/*.tar.xz
 /assets/*.json
 /.dev/build

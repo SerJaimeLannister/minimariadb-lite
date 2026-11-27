@@ -1,6 +1,5 @@
 // Drives the web demo in Chromium: serves DIR (default .zig-out/web),
-// waits for the shell, opens psql with `minipg app.pgdb`, makes a table,
-// and checks `minipg status`. Exits nonzero on failure.
+// waits for the shell, runs SQL against a new database, and checks status.
 //   node web/test.mjs [DIR] [SCREENSHOT]
 import http from 'node:http';
 import fs from 'node:fs';
@@ -14,7 +13,7 @@ const server = http.createServer((req, res) => {
   let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   if (p.endsWith('/')) p += 'index.html';
   const f = path.join(dir, p);
-  if (!f.startsWith(dir) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404); res.end(); return; }
+  if (!f.startsWith(dir + path.sep) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { 'content-type': types[path.extname(f)] ?? 'application/octet-stream', 'content-length': fs.statSync(f).size });
   fs.createReadStream(f).pipe(res);
 });
@@ -41,15 +40,14 @@ try {
   const prompt = /~ #\s*$/m;
   await until(prompt, 180000);
   console.log(`shell after ${(Date.now() - t0) / 1000}s`);
-  await type('minipg app.pgdb');
-  await until(/app=#/, 180000);
-  console.log(`psql after ${(Date.now() - t0) / 1000}s`);
-  await type("create table notes(body text); insert into notes values ('hello'); select * from notes;");
-  await until(/\(1 row\)/, 60000);
-  await type('\\q');
+  await p.getByRole('button', { name: 'Run demo query' }).click();
+  await until(/\|\s*11\.8\.[^|]+\|\s*323\s*\|/, 150000);
+  console.log(`MariaDB after ${(Date.now() - t0) / 1000}s`);
   await until(prompt, 60000);
-  await type('minipg status app.pgdb');
-  await until(/app\.pgdb: running/, 60000);
+  await type(`minimariadb app.mariadb "CREATE TABLE proof (id INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB; INSERT INTO proof VALUES (NULL); SELECT id AS proof_id FROM proof"`);
+  await until(/\|\s*1\s*\|/, 60000);
+  await type('minimariadb status app.mariadb');
+  await until(/app\.mariadb: running/, 60000);
   if (shot) await p.screenshot({ path: shot });
   ok = true;
 } catch (e) {

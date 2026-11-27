@@ -7,7 +7,7 @@ const builtin = @import("builtin");
 
 pub const is_windows = builtin.os.tag == .windows;
 
-/// The Win32 calls minipg makes that std doesn't wrap.
+/// The Win32 calls minimariadb makes that std doesn't wrap.
 pub const win = struct {
     const w = std.os.windows;
     pub const HANDLE = w.HANDLE;
@@ -51,7 +51,7 @@ pub const win = struct {
 /// The standard handles, made non-inheritable while a child is spawned.
 /// CreateProcess passes every inheritable handle to the child, so a
 /// background server would hold the caller's stdout pipe open, and
-/// `$x = minipg shell ...` would wait for the server to idle out. A no-op
+/// `$x = minimariadb shell ...` would wait for the server to idle out. A no-op
 /// on POSIX, where std closes them in the child.
 pub const StdNoInherit = struct {
     handles: [3]?win.HANDLE = .{ null, null, null },
@@ -179,7 +179,7 @@ test kernPathWindows {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    try std.testing.expectEqualStrings("/C:/Users/me/app.pgdb", try kernPathWindows(a, "c:\\Users\\me\\app.pgdb"));
+    try std.testing.expectEqualStrings("/C:/Users/me/app.mariadb", try kernPathWindows(a, "c:\\Users\\me\\app.mariadb"));
     try std.testing.expectEqualStrings("/C:", try kernPathWindows(a, "C:\\"));
     try std.testing.expectEqualStrings("/D:/x", try kernPathWindows(a, "\\\\?\\D:\\x\\"));
 }

@@ -1,47 +1,48 @@
-//! Command-line parsing: `minipg <command> <pgdb> [flags] [args]`, or the
-//! bare form `minipg <pgdb> [sql]` for `shell`. Flags may come before or
-//! after the .pgdb, as `-x`, `--name`, `--name=value` or `--name value`;
-//! `--` ends them.
+//! Command-line parsing: `minimariadb <command> <mariadb> [flags] [args]`, or
+//! the bare form `minimariadb <mariadb> [sql]` for `shell`. Flags may come
+//! before or after the .mariadb, as `-x`, `--name`, `--name=value` or
+//! `--name value`; `--` ends them.
 
 const std = @import("std");
 
 pub const usage =
-    \\minipg: PostgreSQL as a single executable
+    \\minimariadb: MariaDB as a single executable
     \\
     \\Usage:
-    \\  minipg <pgdb> [sql]                    psql on the .pgdb (created if missing), or run one statement
-    \\  minipg <command> <pgdb> [flags]
+    \\  minimariadb <mariadb> [sql]                   mariadb shell on the .mariadb (created if missing), or run one statement
+    \\  minimariadb <command> <mariadb> [flags]
     \\
     \\Commands:
-    \\  init <pgdb> [--port N]                 create a .pgdb
-    \\  shell <pgdb|url> [-d DB] [sql]         psql (the bare form)
-    \\  serve <pgdb> [-p PORT] [--listen ADDR] [--log FILE] [--trust]
-    \\                                         run the server in the foreground
-    \\  stop <pgdb>                            stop its server
-    \\  status <pgdb>                          whether a server is running, and its details
-    \\  url <pgdb> [-d DB]                     a postgres:// URL for apps
-    \\  env <pgdb> [-d DB]                     PG* and DATABASE_URL as shell exports
-    \\  run <pgdb> [-d DB] -- CMD [args]       run a host command with DATABASE_URL and PG* set
-    \\  logs <pgdb> [-f]                       the server's recent log
-    \\  exec <pgdb> [-d DB] -- TOOL [args]     run a Postgres tool (pg_dump, psql, ...) against it
-    \\  dump <pgdb> [-d DB] [pg_dump args]     pg_dump to stdout
-    \\  restore <pgdb> [-d DB] [FILE]          restore a dump (SQL or custom format) from FILE or stdin
-    \\  dbs <pgdb>                             list databases
-    \\  create <pgdb> NAME                     create a database
-    \\  drop <pgdb> NAME                       drop a database
-    \\  default <pgdb> [NAME]                  show or set the default database
-    \\  passwd <pgdb>                          rotate the superuser's password
-    \\  versions                               Postgres versions embedded, cached and available
-    \\  fetch MAJOR                            download a Postgres major's root
-    \\  prune                                  remove downloaded roots
+    \\  init <mariadb> [--port N] [--mariadb MAJOR]  create a .mariadb
+    \\  shell <mariadb|url> [-d DB] [sql]             mariadb (the bare form)
+    \\  serve <mariadb> [-p PORT] [--listen ADDR] [--log FILE]
+    \\                                                run the server in the foreground
+    \\  stop <mariadb>                                stop its server
+    \\  status <mariadb>                              whether a server is running, and its details
+    \\  url <mariadb> [-d DB]                         a mysql:// URL for apps
+    \\  env <mariadb> [-d DB]                         MYSQL* and DATABASE_URL as shell exports
+    \\  run <mariadb> [-d DB] -- CMD [args]           run a host command with DATABASE_URL and MYSQL* set
+    \\  logs <mariadb> [-f]                           the server's recent log
+    \\  exec <mariadb> [-d DB] -- TOOL [args]         run a MariaDB tool (mariadb-dump, mariadb-admin, ...) against it
+    \\  dump <mariadb> [-d DB] [mariadb-dump args]    mariadb-dump to stdout
+    \\  restore <mariadb> [-d DB] [FILE]              restore a dump (SQL) from FILE or stdin
+    \\  dbs <mariadb>                                 list databases
+    \\  create <mariadb> NAME                         create a database
+    \\  drop <mariadb> NAME                           drop a database
+    \\  default <mariadb> [NAME]                      show or set the default database
+    \\  passwd <mariadb>                              rotate the superuser's password
+    \\  versions                                      MariaDB versions embedded, cached and available
+    \\  fetch MAJOR                                   download a MariaDB major's root
+    \\  prune                                         remove downloaded roots
     \\
     \\Flags:
-    \\  -v, --version                          print minipg's version
-    \\  -h, --help                             this help
+    \\  -v, --version                                 print minimariadb's version
+    \\  -h, --help                                    this help
     \\
-    \\Environment: MINIPG_IDLE (seconds a background server waits without
-    \\clients, default 60), MINIPG_OFFLINE, MINIPG_REGISTRY, and POSTGRES_USER,
-    \\POSTGRES_PASSWORD, POSTGRES_DB as defaults for init.
+    \\Environment: MINIMARIADB_IDLE (seconds a background server waits without
+    \\clients, default 60), MINIMARIADB_OFFLINE, MINIMARIADB_MIRROR, and
+    \\MARIADB_ROOT_PASSWORD, MARIADB_DATABASE as defaults for init.
+    \\
     \\
 ;
 
@@ -75,7 +76,7 @@ fn takesValue(cmd: Command, name: []const u8) bool {
     const common = [_][]const u8{ "d", "db" };
     for (common) |n| if (std.mem.eql(u8, n, name)) return true;
     const per: []const []const u8 = switch (cmd) {
-        .init => &.{ "port", "pg", "user" },
+        .init => &.{ "port", "mariadb" },
         .serve => &.{ "p", "port", "listen", "log", "idle" },
         else => &.{},
     };
@@ -87,7 +88,7 @@ pub const Flag = struct { name: []const u8, value: ?[]const u8 };
 
 pub const Args = struct {
     command: Command,
-    /// Positional arguments: the .pgdb first, for commands that take one.
+    /// Positional arguments: the .mariadb first, for commands that take one.
     positional: []const []const u8 = &.{},
     flags: []const Flag = &.{},
     /// Everything after `--`.
@@ -107,7 +108,7 @@ pub const Args = struct {
         return a.flag(names) != null;
     }
 
-    pub fn pgdb(a: Args) ?[]const u8 {
+    pub fn instance(a: Args) ?[]const u8 {
         return if (a.positional.len > 0) a.positional[0] else null;
     }
 };
@@ -160,26 +161,29 @@ test parse {
     defer arena.deinit();
     const a = arena.allocator();
 
-    var r = try parse(a, &.{"app.pgdb"});
+    var r = try parse(a, &.{"app.mariadb"});
     try std.testing.expectEqual(Command.shell, r.command);
-    try std.testing.expectEqualStrings("app.pgdb", r.pgdb().?);
+    try std.testing.expectEqualStrings("app.mariadb", r.instance().?);
 
-    r = try parse(a, &.{ "app.pgdb", "select 1" });
+    r = try parse(a, &.{ "app.mariadb", "select 1" });
     try std.testing.expectEqualStrings("select 1", r.positional[1]);
 
-    r = try parse(a, &.{ "serve", "-p", "6000", "app.pgdb", "--trust", "--listen=0.0.0.0" });
+    r = try parse(a, &.{ "serve", "-p", "6000", "app.mariadb", "--listen=0.0.0.0" });
     try std.testing.expectEqual(Command.serve, r.command);
     try std.testing.expectEqualStrings("6000", r.flag(&.{ "p", "port" }).?);
     try std.testing.expectEqualStrings("0.0.0.0", r.flag(&.{"listen"}).?);
-    try std.testing.expect(r.has(&.{"trust"}));
-    try std.testing.expectEqualStrings("app.pgdb", r.pgdb().?);
+    try std.testing.expectEqualStrings("app.mariadb", r.instance().?);
 
-    r = try parse(a, &.{ "exec", "app.pgdb", "-d", "other", "--", "pg_dump", "-s" });
+    r = try parse(a, &.{ "init", "app.mariadb", "--mariadb", "10.11", "--port=3307" });
+    try std.testing.expectEqualStrings("10.11", r.flag(&.{"mariadb"}).?);
+    try std.testing.expectEqualStrings("3307", r.flag(&.{"port"}).?);
+
+    r = try parse(a, &.{ "exec", "app.mariadb", "-d", "other", "--", "mariadb-dump", "-s" });
     try std.testing.expectEqualStrings("other", r.flag(&.{ "d", "db" }).?);
     try std.testing.expectEqual(@as(usize, 2), r.rest.len);
     try std.testing.expectEqualStrings("-s", r.rest[1]);
 
-    r = try parse(a, &.{ "logs", "app.pgdb", "-f" });
+    r = try parse(a, &.{ "logs", "app.mariadb", "-f" });
     try std.testing.expect(r.has(&.{ "f", "follow" }));
 
     try std.testing.expectEqual(Command.version, (try parse(a, &.{"-v"})).command);

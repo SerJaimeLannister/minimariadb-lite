@@ -1,7 +1,7 @@
-//! Postgres roots: Alpine trees with Postgres in them, which h9 serves as
-//! the Linux root. The binary embeds one (scripts/root.sh makes it) for its
-//! own architecture; it is unpacked once into the root cache, in a
-//! directory named after the image's digest.
+//! MariaDB roots: Alpine trees built from Alpine's MariaDB packages
+//! (scripts/root.sh makes them), which h9 serves as the Linux root. The
+//! binary embeds one for its own architecture; it is unpacked once into the
+//! root cache, in a directory named after the tree's digest.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -13,12 +13,12 @@ const embedded_tar = @embedFile("root_tar");
 /// What scripts/root.sh recorded about it.
 const embedded_meta = @embedFile("root_meta");
 
-/// The host's architecture, in Docker's names.
+/// The host's architecture, in Alpine's names.
 pub const host_arch: []const u8 = switch (builtin.cpu.arch) {
     .x86_64 => "amd64",
     .aarch64 => "arm64",
     .x86 => "386",
-    else => @compileError("minipg runs on x86_64 and aarch64 hosts only"),
+    else => @compileError("minimariadb runs on x86_64 and aarch64 hosts only"),
 };
 
 pub const Meta = struct {
@@ -26,11 +26,12 @@ pub const Meta = struct {
     ref: []const u8 = "",
     digest: []const u8,
     version: []const u8,
-    major: u32,
-    /// The image config's ENV, as NAME=value.
+    /// The series the version is in: `11.8` for `11.8.10`.
+    major: []const u8,
+    /// The root's environment, as NAME=value.
     env: []const []const u8 = &.{},
 
-    /// The value of the image's ENV entry `name`.
+    /// The value of the environment entry `name`.
     pub fn getEnv(m: Meta, name: []const u8) ?[]const u8 {
         for (m.env) |e| {
             if (e.len > name.len and std.mem.startsWith(u8, e, name) and e[name.len] == '=') return e[name.len + 1 ..];
@@ -80,7 +81,7 @@ pub fn embedded(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: std.Io, ro
         return .{ .dir = try std.Io.Dir.cwd().realPathFileAlloc(io, path, arena), .meta = meta };
     } else |_| {}
 
-    std.debug.print("Unpacking Postgres {s} into {s}...\n", .{ meta.version, path });
+    std.debug.print("Unpacking MariaDB {s} into {s}...\n", .{ meta.version, path });
     var src: std.Io.Reader = .fixed(embedded_tar);
     try unpackXz(gpa, arena, io, cache, name, &src);
     try writeMeta(arena, io, cache, name, embedded_meta);
@@ -162,7 +163,7 @@ pub fn list(ctx: anytype) ![]Root {
     return out.items;
 }
 
-/// Compares Postgres versions such as 17.4 and 18.10 numerically.
+/// Compares MariaDB versions such as 11.4.8 and 11.8.10 numerically.
 pub fn versionLess(a: []const u8, b: []const u8) bool {
     var ia = std.mem.splitScalar(u8, a, '.');
     var ib = std.mem.splitScalar(u8, b, '.');
@@ -176,47 +177,76 @@ pub fn versionLess(a: []const u8, b: []const u8) bool {
     }
 }
 
+/// The series a MariaDB version is in: `11.8` for `11.8.10`.
+pub fn majorOf(version: []const u8) []const u8 {
+    const dot = std.mem.lastIndexOfScalar(u8, version, '.') orelse return version;
+    return version[0..dot];
+}
+
+/// Whether `s` names a MariaDB series the way `--mariadb` takes it:
+/// `11.8`, `10.11`.
+pub fn validMajor(s: []const u8) bool {
+    const dot = std.mem.indexOfScalar(u8, s, '.') orelse return false;
+    return numeric(s[0..dot]) and numeric(s[dot + 1 ..]);
+}
+
+fn numeric(s: []const u8) bool {
+    if (s.len == 0 or s.len > 9) return false;
+    for (s) |c| if (c < '0' or c > '9') return false;
+    return true;
+}
+
 pub const Want = struct {
-    /// Download the major if no root has it (unless MINIPG_OFFLINE).
+    /// Download the major if no root has it (unless MINIMARIADB_OFFLINE).
     fetch: bool = true,
 };
 
-/// The newest root for a Postgres major: the embedded one, a cached one,
-/// or (unless MINIPG_OFFLINE is set) one downloaded now. Prints why there
+/// The newest root for a MariaDB major: the embedded one, a cached one,
+/// or (unless MINIMARIADB_OFFLINE is set) one downloaded now. Prints why there
 /// is none and returns `error.NoRoot`.
-pub fn forMajor(ctx: anytype, major: u32, want: Want) !Root {
+pub fn forMajor(ctx: anytype, major: []const u8, want: Want) !Root {
     const meta = try embeddedMeta(ctx.arena);
     if (native) {
-        if (meta.major == major) return embedded(ctx.gpa, ctx.arena, ctx.io, ctx.dirs.roots);
-        ctx.warn("this minipg runs the Postgres {d} it's installed with, so it can't open Postgres {d} data", .{ meta.major, major });
+        if (std.mem.eql(u8, meta.major, major)) return embedded(ctx.gpa, ctx.arena, ctx.io, ctx.dirs.roots);
+        ctx.warn("this minimariadb runs the MariaDB {s} it's installed with, so it can't open MariaDB {s} data", .{ meta.major, major });
         return error.NoRoot;
     }
     var best: ?Root = null;
     for (try list(ctx)) |r| {
-        if (r.meta.major == major and (best == null or versionLess(best.?.meta.version, r.meta.version))) best = r;
+        if (std.mem.eql(u8, r.meta.major, major) and (best == null or versionLess(best.?.meta.version, r.meta.version))) best = r;
     }
-    if (meta.major == major and (best == null or !versionLess(meta.version, best.?.meta.version)))
+    if (std.mem.eql(u8, meta.major, major) and (best == null or !versionLess(meta.version, best.?.meta.version)))
         return embedded(ctx.gpa, ctx.arena, ctx.io, ctx.dirs.roots);
     if (best) |b| return b;
-    if (want.fetch and ctx.getenv("MINIPG_OFFLINE") == null) {
-        return @import("registry.zig").pull(ctx, major) catch |err| {
-            ctx.warn("downloading Postgres {d}: {s}", .{ major, @import("registry.zig").describe(err) });
+    if (want.fetch and ctx.getenv("MINIMARIADB_OFFLINE") == null) {
+        return @import("apk.zig").pull(ctx, major) catch |err| {
+            ctx.warn("downloading MariaDB {s}: {s}", .{ major, @import("apk.zig").describe(err) });
             return error.NoRoot;
         };
     }
-    ctx.warn("no Postgres {d} root is available{s}; minipg fetch {d} downloads it", .{ major, if (ctx.getenv("MINIPG_OFFLINE") != null) " offline (MINIPG_OFFLINE is set)" else "", major });
+    ctx.warn("no MariaDB {s} root is available{s}; minimariadb fetch {s} downloads it", .{ major, if (ctx.getenv("MINIMARIADB_OFFLINE") != null) " offline (MINIMARIADB_OFFLINE is set)" else "", major });
     return error.NoRoot;
 }
 
-/// The root a .pgdb runs on: the newest one for its major.
-pub fn forPgdb(ctx: anytype, p: anytype) !Root {
-    const major = if (p.config.pg_major != 0) p.config.pg_major else (try embeddedMeta(ctx.arena)).major;
+/// The root a .mariadb runs on: the newest one for its major.
+pub fn forInstance(ctx: anytype, p: anytype) !Root {
+    const major = if (p.config.mariadb_major.len > 0) p.config.mariadb_major else (try embeddedMeta(ctx.arena)).major;
     return forMajor(ctx, major, .{});
 }
 
+test "series names" {
+    try std.testing.expectEqualStrings("11.8", majorOf("11.8.10"));
+    try std.testing.expectEqualStrings("10.11", majorOf("10.11.14"));
+    try std.testing.expectEqualStrings("11", majorOf("11"));
+    try std.testing.expect(validMajor("11.8"));
+    try std.testing.expect(validMajor("10.11"));
+    for ([_][]const u8{ "11", "11.8.10", "", "11.", "a.b", "118" }) |bad| try std.testing.expect(!validMajor(bad));
+}
+
 test versionLess {
-    try std.testing.expect(versionLess("17.4", "18.1"));
-    try std.testing.expect(versionLess("18.2", "18.10"));
-    try std.testing.expect(!versionLess("18.10", "18.2"));
-    try std.testing.expect(!versionLess("18.1", "18.1"));
+    try std.testing.expect(versionLess("10.11.14", "11.4.8"));
+    try std.testing.expect(versionLess("11.8.9", "11.8.10"));
+    try std.testing.expect(!versionLess("11.8.10", "11.8.2"));
+    try std.testing.expect(!versionLess("11.4.8", "11.4.8"));
+    try std.testing.expect(versionLess("11.4", "11.4.5"));
 }

@@ -1,7 +1,7 @@
 //! The host side of the machine's console and signals: stdin as a
 //! cancellable reader, the terminal's raw mode for interactive tools such
-//! as psql, and SIGINT/SIGTERM (on Windows, Ctrl-C and the console's
-//! close, logoff and shutdown events) turned into a clean Postgres
+//! as mariadb, and SIGINT/SIGTERM (on Windows, Ctrl-C and the console's
+//! close, logoff and shutdown events) turned into a clean MariaDB
 //! shutdown.
 //!
 //! Adapted from hyper9's src/stdin.zig and src/hostsig.zig (MIT), which
@@ -361,7 +361,7 @@ const PosixTerminal = struct {
 
 /// The same for a Windows console: raw mode is a console without line
 /// input, echo and processed input. `enableVt` turns on escape sequences
-/// in the console's output for the run, as psql's line editing needs.
+/// in the console's output for the run, as mariadb's line editing needs.
 const WindowsTerminal = struct {
     saved: ?win.DWORD = null,
     saved_out: ?win.DWORD = null,
@@ -454,11 +454,11 @@ pub const shutdown_timeout_ms = 30 * std.time.ms_per_s;
 /// SIGINT and SIGTERM; on Windows, Ctrl-C, Ctrl-Break, and the console's
 /// close, logoff and shutdown events.
 ///
-/// For a server machine, the first asks Postgres to shut down cleanly (an
-/// `interrupt` note, which the Linux personality delivers as SIGINT, a fast
-/// shutdown), and the second, or the timeout, tears the machine down at
-/// once. `request` takes the same path for a stop that didn't come from a
-/// signal (the control socket, the idle timeout).
+/// For a server machine, the first asks MariaDB to shut down cleanly (its
+/// stop hook, when it has one, else an `interrupt` note, which the Linux
+/// personality delivers as SIGINT), and the second, or the timeout, tears
+/// the machine down at once. `request` takes the same path for a stop that
+/// didn't come from a signal (the control socket, the idle timeout).
 ///
 /// For a tool machine, every signal is passed on as an `interrupt`, as a
 /// terminal would to the program in the foreground.
@@ -516,7 +516,7 @@ pub const Signals = struct {
             s.say("Shutting down...\n");
             if (s.stop_hook) |h| h.func(h.ctx) else s.machine.interrupt(s.io);
         } else if (!s.forced.load(.acquire)) {
-            s.say("Forced exit; Postgres will recover from its WAL on next start\n");
+            s.say("Forced exit; MariaDB will recover from its redo log on next start\n");
             s.force();
         }
     }
@@ -600,7 +600,7 @@ const PosixSignals = struct {
             const timeout: i32 = if (s.stopping.load(.acquire) and !s.forced.load(.acquire)) shutdown_timeout_ms else -1;
             const ready = posix.poll(&fds, timeout) catch 1;
             if (ready == 0) {
-                s.say("Timed out waiting for Postgres to shut down\n");
+                s.say("Timed out waiting for MariaDB to shut down\n");
                 s.force();
                 continue;
             }
@@ -658,7 +658,7 @@ const WindowsSignals = struct {
             win.CTRL_CLOSE_EVENT, win.CTRL_LOGOFF_EVENT, win.CTRL_SHUTDOWN_EVENT => {
                 post(s);
                 // Returning lets Windows end the process at once, so wait
-                // here while Postgres shuts down; Windows allows about 5 s.
+                // here while MariaDB shuts down; Windows allows about 5 s.
                 var i: u32 = 0;
                 while (i < 45 and current != null) : (i += 1) std.Io.sleep(s.io, .fromMilliseconds(100), .awake) catch {};
             },
@@ -678,7 +678,7 @@ const WindowsSignals = struct {
                 const d = deadline orelse now + shutdown_timeout_ms;
                 deadline = d;
                 if (now >= d) {
-                    s.say("Timed out waiting for Postgres to shut down\n");
+                    s.say("Timed out waiting for MariaDB to shut down\n");
                     s.force();
                 }
             }

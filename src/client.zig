@@ -1,19 +1,19 @@
-//! Finding a .pgdb's server, or starting one.
+//! Finding a .mariadb's server, or starting one.
 //!
-//! Commands never host Postgres themselves. If the .pgdb's lock is held, a
+//! Commands never host MariaDB themselves. If the .mariadb's lock is held, a
 //! server is running and run.json says where its control socket is.
-//! Otherwise the command starts `minipg serve --background` as a separate
+//! Otherwise the command starts `minimariadb serve --background` as a separate
 //! process in its own process group, waits for it to report ready, and
-//! connects. That server stops after MINIPG_IDLE seconds without clients.
+//! connects. That server stops after MINIMARIADB_IDLE seconds without clients.
 
 const std = @import("std");
 const Ctx = @import("ctx.zig").Ctx;
-const pgdb_mod = @import("pgdb.zig");
+const dbdir_mod = @import("dbdir.zig");
 const paths = @import("paths.zig");
 const control = @import("control.zig");
 const sys = @import("sys.zig");
 
-const Pgdb = pgdb_mod.Pgdb;
+const Instance = dbdir_mod.Instance;
 
 /// The default idle timeout, in seconds.
 pub const default_idle: i64 = 60;
@@ -25,17 +25,17 @@ pub const Running = struct {
     child: ?std.process.Child = null,
 };
 
-pub fn runtimeDir(ctx: Ctx, p: Pgdb) ![]const u8 {
+pub fn runtimeDir(ctx: Ctx, p: Instance) ![]const u8 {
     return ctx.dirs.runtimeFor(ctx.arena, try paths.key(ctx.arena, p.path));
 }
 
 /// The running server's run.json, or null if none is running. A server
 /// that holds the lock but hasn't written run.json yet is waited for.
-pub fn find(ctx: Ctx, p: Pgdb) !?Running {
+pub fn find(ctx: Ctx, p: Instance) !?Running {
     const runtime = try runtimeDir(ctx, p);
     var tries: u32 = 0;
     while (true) : (tries += 1) {
-        if (!pgdb_mod.locked(ctx.arena, ctx.io, p)) return null;
+        if (!dbdir_mod.locked(ctx.arena, ctx.io, p)) return null;
         if (control.readRunInfo(ctx.arena, ctx.io, runtime)) |info| {
             // A killed server's guest processes can hold the lock for a few
             // seconds after it's gone; wait them out.
@@ -51,7 +51,7 @@ pub fn find(ctx: Ctx, p: Pgdb) !?Running {
 /// Asks a running server for its status.
 pub fn status(ctx: Ctx, r: Running) !control.Status {
     if (r.info.protocol != control.protocol) {
-        ctx.warn("the server for {s} is minipg {s}, which speaks control protocol {d}; this minipg speaks {d}", .{ r.info.pgdb, r.info.version, r.info.protocol, control.protocol });
+        ctx.warn("the server for {s} is minimariadb {s}, which speaks control protocol {d}; this minimariadb speaks {d}", .{ r.info.instance, r.info.version, r.info.protocol, control.protocol });
         return error.ProtocolMismatch;
     }
     const reply = try control.request(ctx.arena, ctx.io, r.info.control, "status");
@@ -67,7 +67,7 @@ pub const EnsureOptions = struct {
 };
 
 /// The running server, or a new background one, once it's ready.
-pub fn ensure(ctx: Ctx, p: Pgdb, opts: EnsureOptions) !Running {
+pub fn ensure(ctx: Ctx, p: Instance, opts: EnsureOptions) !Running {
     if (try find(ctx, p)) |r| {
         try waitReady(ctx, r, null);
         return r;
@@ -92,7 +92,7 @@ pub fn ensure(ctx: Ctx, p: Pgdb, opts: EnsureOptions) !Running {
     return r;
 }
 
-fn spawn(ctx: Ctx, p: Pgdb, opts: EnsureOptions) !std.process.Child {
+fn spawn(ctx: Ctx, p: Instance, opts: EnsureOptions) !std.process.Child {
     const self = try std.process.executablePathAlloc(ctx.io, ctx.arena);
     const idle = try std.fmt.allocPrint(ctx.arena, "--idle={d}", .{opts.idle_timeout});
     const std_handles = sys.StdNoInherit.begin();
@@ -102,7 +102,7 @@ fn spawn(ctx: Ctx, p: Pgdb, opts: EnsureOptions) !std.process.Child {
         .stdin = .ignore,
         .stdout = .ignore,
         .stderr = .ignore,
-        // Its own process group, so a Ctrl-C meant for psql doesn't stop it;
+        // Its own process group, so a Ctrl-C meant for mariadb doesn't stop it;
         // on Windows its own hidden console, which closing this one's
         // doesn't end either.
         .pgid = if (sys.is_windows) null else 0,
@@ -110,14 +110,14 @@ fn spawn(ctx: Ctx, p: Pgdb, opts: EnsureOptions) !std.process.Child {
     });
 }
 
-fn serverFailed(ctx: Ctx, p: Pgdb, code: u8) error{ServerFailed} {
+fn serverFailed(ctx: Ctx, p: Instance, code: u8) error{ServerFailed} {
     ctx.warn("the server for {s} failed to start (exit {d}); its log ends:", .{ p.path, code });
     printLogTail(ctx, p, 20);
     return error.ServerFailed;
 }
 
-/// Prints the last `n` lines of the .pgdb's default log file.
-pub fn printLogTail(ctx: Ctx, p: Pgdb, n: usize) void {
+/// Prints the last `n` lines of the .mariadb's default log file.
+pub fn printLogTail(ctx: Ctx, p: Instance, n: usize) void {
     const key = paths.key(ctx.arena, p.path) catch return;
     const path = ctx.dirs.logFor(ctx.arena, key) catch return;
     const text = std.Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .limited(16 << 20)) catch return;
@@ -133,12 +133,12 @@ pub fn printLogTail(ctx: Ctx, p: Pgdb, n: usize) void {
     std.debug.print("{s}\n", .{trimmed[start..]});
 }
 
-/// Polls the server's status until it's ready. `starting` is the .pgdb when
+/// Polls the server's status until it's ready. `starting` is the .mariadb when
 /// this command started the server, to tell the user about a first start.
-fn waitReady(ctx: Ctx, r: Running, starting: ?Pgdb) !void {
+fn waitReady(ctx: Ctx, r: Running, starting: ?Instance) !void {
     var tries: u32 = 0;
     var said = false;
-    // A first start unpacks the root and runs initdb: allow minutes.
+    // A first start unpacks the root and runs mariadb-install-db: allow minutes.
     while (tries < 3000) : (tries += 1) {
         if (r.child) |ch| {
             var copy = ch;
@@ -153,7 +153,7 @@ fn waitReady(ctx: Ctx, r: Running, starting: ?Pgdb) !void {
         }
         if (tries == 50 and !said) {
             said = true;
-            ctx.warn("waiting for the server for {s} to start...", .{r.info.pgdb});
+            ctx.warn("waiting for the server for {s} to start...", .{r.info.instance});
         }
         try ctx.io.sleep(.fromMilliseconds(100), .awake);
     }
@@ -161,16 +161,16 @@ fn waitReady(ctx: Ctx, r: Running, starting: ?Pgdb) !void {
 }
 
 /// Asks the server to stop and waits until its lock is free.
-pub fn stop(ctx: Ctx, p: Pgdb, r: Running) !void {
+pub fn stop(ctx: Ctx, p: Instance, r: Running) !void {
     const reply = try control.request(ctx.arena, ctx.io, r.info.control, "stop");
     if (!reply.ok) {
         ctx.warn("server: {s}", .{reply.body});
         return error.Refused;
     }
-    // Postgres's fast shutdown, or the 30s limit after which the server
+    // MariaDB's shutdown, or the 30s limit after which the server
     // stops the machine.
     var tries: u32 = 0;
-    while (pgdb_mod.locked(ctx.arena, ctx.io, p)) : (tries += 1) {
+    while (dbdir_mod.locked(ctx.arena, ctx.io, p)) : (tries += 1) {
         if (tries > 400) return error.StopTimeout;
         try ctx.io.sleep(.fromMilliseconds(100), .awake);
     }

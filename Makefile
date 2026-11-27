@@ -1,4 +1,4 @@
-NAME			?= minipg
+NAME			?= minimariadb
 VERSION			?= dev
 HOST_OS			:= $(shell uname -s | tr A-Z a-z | sed 's/darwin/macos/; s/^mingw.*/windows/; s/^msys.*/windows/; s/^cygwin.*/windows/')
 HOST_ARCH		:= $(shell uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
@@ -8,8 +8,8 @@ OPTIMIZE		?= ReleaseSafe
 # Windows binaries end in .exe.
 exe				= $(if $(filter windows,$(1)),.exe)
 OUT				?= $(NAME)$(call exe,$(OS))
-# The Postgres major the binary embeds.
-PG_MAJOR		?= 18
+# The MariaDB release series the binary embeds.
+MARIADB_MAJOR		?= 11.8
 DIST_DIR		?= dist
 DIST_TARGETS	?= linux_amd64 linux_arm64 macos_arm64 windows_amd64
 # macOS signing. Empty SIGN_IDENTITY signs ad hoc, which Gatekeeper blocks
@@ -28,42 +28,47 @@ zig_os_macos	:= macos
 zig_os_windows	:= windows
 zig_target		= $(ZIG_ARCH_$(2))-$(zig_os_$(1))
 
-## Build ./minipg for OS (linux, macos, windows) and ARCH (amd64, arm64;
+## Build ./minimariadb for OS (linux, macos, windows) and ARCH (amd64, arm64;
 ## Windows is amd64 only)
-build: assets/root-$(ARCH).tar.xz
+build: deps assets/root-$(ARCH).tar.xz
 	zig build -Doptimize=$(OPTIMIZE) -Dtarget=$(call zig_target,$(OS),$(ARCH)) -Dversion=$(VERSION) \
 		$(if $(SIGN_IDENTITY),-Dsign-identity="$(SIGN_IDENTITY)") -p .zig-out/$(OS)_$(ARCH)
 	cp .zig-out/$(OS)_$(ARCH)/bin/$(NAME)$(call exe,$(OS)) $(OUT)
 .PHONY: build
 
-## Pull and trim the postgres:PG_MAJOR-alpine root for ARCH (assets/root-ARCH.tar.xz and .json)
+## Fetch the hyper9 submodule and apply the MariaDB fixes it needs (patches/hyper9-mariadb.patch)
+deps:
+	scripts/deps.sh
+.PHONY: deps
+
+## Build the Alpine APK root for ARCH (assets/root-ARCH.tar.xz and .json)
 root: assets/root-$(ARCH).tar.xz
 .PHONY: root
 
 assets/root-%.tar.xz:
-	PG_MAJOR=$(PG_MAJOR) scripts/root.sh $* $@
+	MARIADB_MAJOR=$(MARIADB_MAJOR) scripts/root.sh $* $@
 
 ## Run the unit tests
-test: assets/root-$(ARCH).tar.xz
+test: deps assets/root-$(ARCH).tar.xz
 	zig build test -Dtarget=$(call zig_target,$(OS),$(ARCH))
 .PHONY: test
 
-## Run the end-to-end tests against ./minipg (builds it first)
+## Run the end-to-end tests against ./minimariadb (builds it first)
 e2e: build
-	cd .dev/e2e && MINIPG=$(CURDIR)/$(OUT) go test -count=1 -v ./...
+	cd .dev/e2e && MINIMARIADB="$(abspath $(OUT))" go test -count=1 -v ./...
 .PHONY: e2e
 
 # A -run pattern for the stress suite.
 STRESS_RUN		?= Stress
 
-## Run the stress suite against ./minipg: crash and durability, soak, resource limits, and recovery (slow; not in CI)
-## Knobs: STRESS_ROUNDS (crash rounds per kill mode), STRESS_SOAK (pgbench duration), STRESS_SCALE, STRESS_SEED, STRESS_RUN (a -run pattern)
+## Run the stress suite against ./minimariadb (slow; not in CI)
+## Knobs: STRESS_ROUNDS, STRESS_SOAK, STRESS_SCALE, STRESS_SEED, STRESS_RUN
 stress: build
-	cd .dev/e2e && MINIPG=$(CURDIR)/$(OUT) go test -tags stress -count=1 -v -timeout 4h -run '$(STRESS_RUN)' ./...
+	cd .dev/e2e && MINIMARIADB="$(abspath $(OUT))" go test -tags stress -count=1 -v -timeout 4h -run '$(STRESS_RUN)' ./...
 .PHONY: stress
 
-## Build the web demo into .zig-out/web: a shell with minipg, in the browser (needs Node 24 as NODE)
-web: assets/root-386.tar.xz
+## Build the web demo into .zig-out/web
+web: deps assets/root-386.tar.xz
 	web/build.sh
 .PHONY: web
 
@@ -72,7 +77,7 @@ clean:
 	rm -rf $(DIST_DIR) .zig-out zig-out .zig-cache $(NAME) $(NAME).exe
 .PHONY: clean
 
-## Build distribution zips (dist/minipg_VERSION_OS_ARCH.zip)
+## Build distribution zips (dist/minimariadb_VERSION_OS_ARCH.zip)
 dist: $(foreach t,$(DIST_TARGETS),$(DIST_DIR)/$(NAME)_$(VERSION)_$(t).zip)
 .PHONY: dist
 

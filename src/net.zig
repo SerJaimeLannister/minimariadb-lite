@@ -4,8 +4,8 @@ const std = @import("std");
 const c = std.c;
 const sys = @import("sys.zig");
 
-/// The address to reach a server listening on `listen` (Postgres's
-/// listen_addresses) from this host: loopback for a wildcard or loopback
+/// The address to reach a server listening on `listen` (MariaDB's
+/// bind-address) from this host: loopback for a wildcard or loopback
 /// listen, the first address otherwise.
 pub fn dialHost(listen: []const u8) []const u8 {
     const first = std.mem.trim(u8, if (std.mem.indexOfScalar(u8, listen, ',')) |i| listen[0..i] else listen, " ");
@@ -16,16 +16,16 @@ pub fn dialHost(listen: []const u8) []const u8 {
 }
 
 /// The host for a client of a server described by `listen` and `socket`:
-/// its unix socket's directory when it has no TCP listener, else
+/// its unix socket, as a path, when it has no TCP listener, else
 /// `dialHost(listen)`.
 pub fn clientHost(listen: []const u8, socket: []const u8) []const u8 {
     if (socketOnly(listen) and socket.len > 0) return socket;
     return dialHost(listen);
 }
 
-/// Whether a listen setting is `none`: Postgres on its unix socket alone,
-/// with no TCP listener (the Linux build only, where minipg and its
-/// clients share Postgres's file system).
+/// Whether a listen setting is `none`: MariaDB on its unix socket alone,
+/// with no TCP listener (the Linux build only, where minimariadb and its
+/// clients share MariaDB's file system).
 pub fn socketOnly(listen: []const u8) bool {
     const t = std.mem.trim(u8, listen, " ");
     return t.len == 0 or std.mem.eql(u8, t, "none");
@@ -124,7 +124,7 @@ fn bindableWindows(addr: std.Io.net.IpAddress) bool {
     return rc == 0;
 }
 
-/// Whether Postgres could bind `port` on `listen`'s first address.
+/// Whether MariaDB could bind `port` on `listen`'s first address.
 pub fn portFree(listen: []const u8, port: u16) bool {
     const first = std.mem.trim(u8, if (std.mem.indexOfScalar(u8, listen, ',')) |i| listen[0..i] else listen, " ");
     const host = if (first.len == 0 or std.mem.eql(u8, first, "*")) "0.0.0.0" else if (std.mem.eql(u8, first, "localhost")) "127.0.0.1" else first;
@@ -133,13 +133,13 @@ pub fn portFree(listen: []const u8, port: u16) bool {
 }
 
 /// A free port on loopback and on all interfaces, chosen at random from
-/// 54320-54999 so URLs look like Postgres's.
+/// 33020-33999 so URLs look like MySQL's.
 pub fn freePort() !u16 {
     var seed: u64 = @intCast(@as(u64, @bitCast(@as(i64, sys.pid()))) *% 2654435761);
     var i: u32 = 0;
     while (i < 64) : (i += 1) {
         seed = seed *% 6364136223846793005 +% 1442695040888963407;
-        const p: u16 = 54320 + @as(u16, @intCast((seed >> 33) % 680));
+        const p: u16 = 33020 + @as(u16, @intCast((seed >> 33) % 980));
         if (portFree("127.0.0.1", p) and portFree("0.0.0.0", p)) return p;
     }
     return error.NoFreePort;

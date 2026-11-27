@@ -1,16 +1,16 @@
-# The web demo's login shell: /root, with minipg on PATH.
-export PSQL_PAGER= PS1='\[\e[1;34m\]\w\[\e[0m\] \$ '
+# The web demo's login shell: /root, with minimariadb on PATH.
+export PATH="/usr/local/bin:$PATH" PS1='~ # '
 cd /root
 cat <<'MSG'
-minipg: PostgreSQL as a single executable. This is minipg with Postgres 18 for 386
-Linux, running in your browser under h9.
+minimariadb: MariaDB 11.8 for 386 Linux, running in your browser under h9.
+First database creation takes a while. The database is lost on reload.
 
 Try:
-  minipg app.pgdb "create table notes (id serial primary key, body text)"
-  minipg app.pgdb "insert into notes (body) values ('hello')"
-  minipg app.pgdb "select * from notes"
+  minimariadb app.mariadb "create table notes (body text)"
+  minimariadb app.mariadb "insert into notes values ('hello')"
+  minimariadb app.mariadb "select * from notes"
   
-  minipg app.pgdb # interactive shell
-  minipg          # see all commands
+  minimariadb app.mariadb # interactive shell
+  minimariadb             # see all commands
 
 MSG

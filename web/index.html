@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>minipg in the browser</title>
+<title>minimariadb in the browser</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="xterm/xterm.css">
 <script src="xterm/xterm.js"></script>
@@ -17,6 +17,8 @@
   header b { font-size: 15px; }
   header span { color: var(--dim); }
   header a { color: var(--accent); }
+  button { cursor: pointer; font: inherit; }
+  button:disabled { cursor: default; }
   #status { margin-left: auto; color: var(--dim); font-variant-numeric: tabular-nums; }
   #term { flex: 1; min-height: 0; padding: 8px 0 8px 12px; }
   .xterm .xterm-viewport { background: transparent !important; }
@@ -24,9 +26,10 @@
 </head>
 <body>
 <header>
-  <b>minipg</b>
-  <span>PostgreSQL as a single executable, running in your browser: Postgres 18 for 386 Linux on <a href="https://github.com/progrium/hyper9">h9</a>, in a Web Worker.</span>
-  <span id="status"></span>
+  <b>minimariadb</b>
+  <span>MariaDB 11.8 for 386 Linux, running in your browser on <a href="https://github.com/progrium/hyper9">h9</a>, in a Web Worker.</span>
+  <button id="demo" disabled>Run demo query</button>
+  <span id="status" role="status"></span>
 </header>
 <div id="term"></div>
 <script type="module">
@@ -36,6 +39,7 @@ const { Terminal, FitAddon: { FitAddon } } = window;
 // Embedded in the project page, which already says what this is.
 if (window !== window.top) document.querySelector('header > span:not(#status)')?.remove();
 const status = document.getElementById('status');
+const demo = document.getElementById('demo');
 const dark = matchMedia('(prefers-color-scheme: dark)').matches;
 const term = new Terminal({
   fontFamily: 'ui-monospace, Menlo, Consolas, monospace',
@@ -78,8 +82,8 @@ async function loadRoot(url) {
 if (!haveJSPI) {
   term.write('This browser lacks JavaScript Promise Integration, which h9 needs (Chrome 137 or later).\n');
 } else {
-  const root = await loadRoot('minipg.h9a.gz').catch((e) => { term.write(`${e.message}\n`); return null; });
-  status.textContent = '';
+  const root = await loadRoot('minimariadb.h9a.gz').catch((e) => { term.write(`${e.message}\n`); return null; });
+  status.textContent = root ? 'Starting terminal…' : 'Download failed';
   if (root) await start(root);
 }
 
@@ -92,7 +96,12 @@ async function start(root) {
     tty: true,
     terminal: { write: (b) => term.write(b), setRaw: (on) => { raw = on; } },
   });
-  // Raw mode (the shell's and psql's line editors) gets keys as they are.
+  demo.onclick = () => {
+    if (line) return;
+    term.focus();
+    m.input('minimariadb app.mariadb "SELECT VERSION() AS version, 17*19 AS demo_result"' + (raw ? '\r' : '\n'));
+  };
+  // Raw mode (the shell's and mariadb's line editors) gets keys as they are.
   // Cooked mode, while a command runs, gets the page's line editing: it
   // echoes, as a host terminal would, and sends each line whole.
   term.onData((d) => {
@@ -111,7 +120,11 @@ async function start(root) {
     '--env', 'HOME=/root', '--env', 'TERM=xterm-256color', '--env', 'LANG=C.UTF-8',
     '--', '/bin/busybox', 'sh', '-c', '/bin/busybox --install -s 2>/dev/null; exec sh -l -i',
   ];
-  const code = await m.run(argv).catch((e) => { term.write(`\n${e.message}\n`); return null; });
+  const running = m.run(argv);
+  demo.disabled = false;
+  status.textContent = 'First query initializes MariaDB';
+  const code = await running.catch((e) => { term.write(`\n${e.message}\n`); return null; });
+  demo.disabled = true;
   if (code !== null) term.write(`\n[exited ${code}; reload to start over]\n`);
 }
 </script>

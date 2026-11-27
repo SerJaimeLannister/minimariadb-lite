@@ -1,8 +1,8 @@
-//! minipg: Alpine's PostgreSQL image run by hyper9 (h9) as a library, in
+//! minimariadb: Alpine's MariaDB packages run by hyper9 (h9) as a library, in
 //! one binary.
 //!
-//!   zig build                          build zig-out/bin/minipg
-//!   zig build run -- app.pgdb          build and run it
+//!   zig build                          build zig-out/bin/minimariadb
+//!   zig build run -- app.mariadb        build and run it
 //!   zig build test                     unit tests
 //!   zig build -Dtarget=aarch64-linux-musl
 //!   zig build -Dtarget=x86_64-windows
@@ -11,9 +11,9 @@
 //! target's architecture, and assets/root-<arch>.json, what it is; `make
 //! root` (scripts/root.sh) makes both.
 //!
-//! `-Dhost=linux` builds minipg to run inside the Postgres image instead
+//! `-Dhost=linux` builds minimariadb to run inside the MariaDB root instead
 //! (in a container, or in h9's Linux personality, as the web demo does):
-//! it starts Postgres and its tools as ordinary processes from `/`, embeds
+//! it starts MariaDB and its tools as ordinary processes from `/`, embeds
 //! only the root's .json, and has no h9 in it. It builds for x86 (i386)
 //! too: `zig build -Dhost=linux -Dtarget=x86-linux-musl`.
 
@@ -33,12 +33,12 @@ pub fn build(b: *std.Build) void {
 
     const version = b.option([]const u8, "version", "Version -v prints (default: dev)") orelse "dev";
     const sign_identity = b.option([]const u8, "sign-identity", "macOS codesign identity, such as \"Developer ID Application: ...\" (default: -, ad hoc)") orelse "-";
-    const host = b.option(Host, "host", "What runs Postgres: h9 machines (default), or linux, ordinary processes inside the Postgres image") orelse .h9;
+    const host = b.option(Host, "host", "What runs MariaDB: h9 machines (default), or linux, ordinary processes inside the MariaDB root") orelse .h9;
     const arch: []const u8 = switch (target.result.cpu.arch) {
         .x86_64 => "amd64",
         .aarch64 => "arm64",
         .x86 => if (host == .linux) "386" else @panic("the h9 build runs on x86_64 and aarch64 hosts only; -Dhost=linux builds for x86"),
-        else => @panic("minipg runs on x86_64 and aarch64 hosts only"),
+        else => @panic("minimariadb runs on x86_64 and aarch64 hosts only"),
     };
     const root_path = b.option([]const u8, "root", "The Linux root tarball to embed (default assets/root-<arch>.tar.xz)") orelse
         b.fmt("assets/root-{s}.tar.xz", .{arch});
@@ -48,7 +48,7 @@ pub fn build(b: *std.Build) void {
     // No GUI: the machine has no screen. Unicorn (GPLv2) stays out, so the
     // binary runs on the host's hypervisor (HVF, KVM, WHP) or h9's native
     // backend on x86_64 Linux. The Linux build has no h9, only the few of
-    // its types minipg names (src/native/h9.zig).
+    // its types minimariadb names (src/native/h9.zig).
     const h9_mod = switch (host) {
         .h9 => b.dependency("h9", .{
             .target = target,
@@ -64,26 +64,21 @@ pub fn build(b: *std.Build) void {
     options.addOption([]const u8, "version", version);
     options.addOption(bool, "native", host == .linux);
 
-    const exe = b.addExecutable(.{
-        .name = "minipg",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "h9", .module = h9_mod },
-            },
-        }),
+    const module = b.addModule("minimariadb", .{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "h9", .module = h9_mod }},
+        .link_libc = true,
     });
-    exe.root_module.addOptions("build_options", options);
-    // minipg calls libc directly; h9's module brings it in otherwise.
-    exe.root_module.link_libc = true;
-    exe.root_module.addAnonymousImport("root_tar", .{ .root_source_file = b.path(tar_path) });
-    exe.root_module.addAnonymousImport("root_meta", .{ .root_source_file = b.path(meta_path) });
+    module.addOptions("build_options", options);
+    module.addAnonymousImport("root_tar", .{ .root_source_file = b.path(tar_path) });
+    module.addAnonymousImport("root_meta", .{ .root_source_file = b.path(meta_path) });
     if (os == .macos and host == .h9) {
-        addSdkPaths(b, exe.root_module);
-        exe.root_module.linkFramework("Hypervisor", .{});
+        addSdkPaths(b, module);
+        module.linkFramework("Hypervisor", .{});
     }
+    const exe = b.addExecutable(.{ .name = "minimariadb", .root_module = module });
 
     const install = b.addInstallArtifact(exe, .{});
     b.getInstallStep().dependOn(&install.step);
@@ -106,20 +101,9 @@ pub fn build(b: *std.Build) void {
     const run = b.addSystemCommand(&.{b.getInstallPath(.bin, exe.out_filename)});
     run.step.dependOn(ready);
     if (b.args) |args| run.addArgs(args);
-    b.step("run", "Run minipg").dependOn(&run.step);
+    b.step("run", "Run minimariadb").dependOn(&run.step);
 
-    const tests = b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("src/main.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "h9", .module = h9_mod },
-        },
-    }) });
-    tests.root_module.addOptions("build_options", options);
-    tests.root_module.link_libc = true;
-    tests.root_module.addAnonymousImport("root_tar", .{ .root_source_file = b.path(tar_path) });
-    tests.root_module.addAnonymousImport("root_meta", .{ .root_source_file = b.path(meta_path) });
+    const tests = b.addTest(.{ .root_module = module });
     b.step("test", "Run unit tests").dependOn(&b.addRunArtifact(tests).step);
 }
 

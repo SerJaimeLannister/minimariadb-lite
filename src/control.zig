@@ -1,8 +1,8 @@
-//! The control protocol between minipg commands and a running server, over
-//! a unix socket in the .pgdb's runtime directory, and run.json, which
+//! The control protocol between minimariadb commands and a running server, over
+//! a unix socket in the .mariadb's runtime directory, and run.json, which
 //! says where that socket is.
 //!
-//! A request is one line, `minipg/<protocol> <command> [args]`. The reply
+//! A request is one line, `minimariadb/<protocol> <command> [args]`. The reply
 //! starts with a line: `ok`, or `error <message>`; after `ok` comes the
 //! command's output until the server closes the connection. Commands:
 //!
@@ -22,18 +22,18 @@ const paths = @import("paths.zig");
 pub const protocol: u32 = 1;
 
 /// run.json: written by the server once its control socket listens,
-/// removed when it exits. One for a .pgdb whose lock isn't held is stale.
+/// removed when it exits. One for a .mariadb whose lock isn't held is stale.
 pub const RunInfo = struct {
     pid: i32,
     port: u16,
     listen: []const u8,
-    /// The directory of Postgres's unix socket, when minipg can reach it
+    /// MariaDB's unix socket, as a path, when minimariadb can reach it
     /// (the Linux build); empty otherwise.
     socket: []const u8 = "",
     control: []const u8,
     protocol: u32,
     version: []const u8,
-    pgdb: []const u8,
+    instance: []const u8,
 };
 
 pub const Status = struct {
@@ -45,14 +45,14 @@ pub const Status = struct {
     socket: []const u8 = "",
     /// Client connections, -1 before the server is ready.
     clients: i64,
-    pg_version: []const u8,
+    mariadb_version: []const u8,
     backend: []const u8,
     /// Unix seconds.
     started: i64,
     /// Seconds without clients before the server stops; 0 for never.
     idle_timeout: i64,
     version: []const u8,
-    pgdb: []const u8,
+    instance: []const u8,
 };
 
 pub fn runJsonPath(arena: std.mem.Allocator, runtime_dir: []const u8) ![]const u8 {
@@ -133,7 +133,7 @@ fn requestOnce(arena: std.mem.Allocator, io: std.Io, socket: []const u8, command
     defer conn.close(io);
     var wbuf: [256]u8 = undefined;
     var w = conn.writer(io, &wbuf);
-    try w.interface.print("minipg/{d} {s}\n", .{ protocol, command });
+    try w.interface.print("minimariadb/{d} {s}\n", .{ protocol, command });
     try w.interface.flush();
     var rbuf: [4096]u8 = undefined;
     var r = conn.reader(io, &rbuf);
@@ -155,7 +155,7 @@ pub fn stream(arena: std.mem.Allocator, io: std.Io, socket: []const u8, command:
     defer s.close(io);
     var wbuf: [256]u8 = undefined;
     var w = s.writer(io, &wbuf);
-    try w.interface.print("minipg/{d} {s}\n", .{ protocol, command });
+    try w.interface.print("minimariadb/{d} {s}\n", .{ protocol, command });
     try w.interface.flush();
     var rbuf: [4096]u8 = undefined;
     var r = s.reader(io, &rbuf);
@@ -174,13 +174,13 @@ pub fn stream(arena: std.mem.Allocator, io: std.Io, socket: []const u8, command:
 }
 
 /// Holds the server open: it counts the connection as a client until it's
-/// closed, so the idle timeout waits for it (minipg run).
+/// closed, so the idle timeout waits for it (minimariadb run).
 pub fn hold(io: std.Io, socket: []const u8) !std.Io.net.Stream {
     const conn = try dial(io, socket);
     errdefer conn.close(io);
     var wbuf: [64]u8 = undefined;
     var w = conn.writer(io, &wbuf);
-    try w.interface.print("minipg/{d} hold\n", .{protocol});
+    try w.interface.print("minimariadb/{d} hold\n", .{protocol});
     try w.interface.flush();
     var rbuf: [64]u8 = undefined;
     var r = conn.reader(io, &rbuf);
@@ -191,17 +191,17 @@ pub fn hold(io: std.Io, socket: []const u8) !std.Io.net.Stream {
 
 /// Parses a request line: its protocol version and the rest.
 pub fn parseRequest(line: []const u8) ?struct { version: u32, command: []const u8 } {
-    if (!std.mem.startsWith(u8, line, "minipg/")) return null;
-    const rest = line["minipg/".len..];
+    if (!std.mem.startsWith(u8, line, "minimariadb/")) return null;
+    const rest = line["minimariadb/".len..];
     const sp = std.mem.indexOfScalar(u8, rest, ' ') orelse rest.len;
     const v = std.fmt.parseInt(u32, rest[0..sp], 10) catch return null;
     return .{ .version = v, .command = std.mem.trim(u8, rest[sp..], " \r") };
 }
 
 test parseRequest {
-    const r = parseRequest("minipg/1 logs follow").?;
+    const r = parseRequest("minimariadb/1 logs follow").?;
     try std.testing.expectEqual(@as(u32, 1), r.version);
     try std.testing.expectEqualStrings("logs follow", r.command);
-    try std.testing.expectEqualStrings("status", parseRequest("minipg/2 status").?.command);
+    try std.testing.expectEqualStrings("status", parseRequest("minimariadb/2 status").?.command);
     try std.testing.expect(parseRequest("GET /") == null);
 }

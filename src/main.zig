@@ -1,13 +1,14 @@
-//! minipg: PostgreSQL as a single executable.
+//! minimariadb: MariaDB as a single executable.
 //!
-//! A .pgdb directory is the database; `minipg app.pgdb` opens a psql shell
-//! on it. minipg embeds Docker Hub's postgres:<major>-alpine image as a
-//! Linux root and runs it with hyper9 (h9) as a library: h9's Linux
-//! personality runs Alpine's own Postgres binaries on the host's hypervisor
-//! (HVF on macOS, KVM on Linux, WHP on Windows) or on h9's native backend
-//! (x86_64 Linux without KVM). Postgres listens on a host loopback port directly; psql
-//! and the other tools run in their own short-lived machines and connect
-//! over loopback.
+//! A .mariadb directory is the database; `minimariadb app.mariadb` opens a
+//! mariadb shell on it. minimariadb embeds a minimal Alpine Linux root built
+//! from Alpine's own MariaDB packages (scripts/root.sh makes it) and runs it
+//! with hyper9 (h9) as a library: h9's Linux personality runs Alpine's own
+//! MariaDB binaries on the host's hypervisor (HVF on macOS, KVM on Linux, WHP
+//! on Windows) or on h9's native backend (x86_64 Linux without KVM). The
+//! server listens on a host loopback port directly; mariadb, mariadb-dump and
+//! the other tools run in their own short-lived machines and connect over
+//! loopback.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -18,11 +19,18 @@ const paths = @import("paths.zig");
 const Ctx = @import("ctx.zig").Ctx;
 
 pub fn main(init: std.process.Init) !u8 {
+    const argv = try init.minimal.args.toSlice(init.arena.allocator());
+    return dispatch(init, argv[1..]);
+}
+
+/// Runs a minimariadb command in this process, with no executable name in
+/// `argv`. Embedder entry points must route `serve --background` here too:
+/// starting a background database re-executes the host executable.
+pub fn dispatch(init: std.process.Init, argv: []const []const u8) !u8 {
     const arena = init.arena.allocator();
     const io = init.io;
-    const argv = try init.minimal.args.toSlice(arena);
 
-    const args = cli.parse(arena, argv[1..]) catch {
+    const args = cli.parse(arena, argv) catch {
         std.debug.print("{s}", .{cli.usage});
         return 2;
     };
@@ -37,7 +45,7 @@ pub fn main(init: std.process.Init) !u8 {
         .version => {
             var buf: [64]u8 = undefined;
             var w = std.Io.File.stdout().writerStreaming(io, &buf);
-            try w.interface.print("minipg {s}\n", .{build_options.version});
+            try w.interface.print("minimariadb {s}\n", .{build_options.version});
             try w.interface.flush();
             return 0;
         },
@@ -52,13 +60,13 @@ pub fn main(init: std.process.Init) !u8 {
         .version = build_options.version,
     };
     return run(ctx, args) catch |err| {
-        std.debug.print("minipg: {t}\n", .{err});
+        std.debug.print("minimariadb: {t}\n", .{err});
         return 1;
     };
 }
 
 fn fail(msg: []const u8) u8 {
-    std.debug.print("minipg: {s}\n", .{msg});
+    std.debug.print("minimariadb: {s}\n", .{msg});
     return 1;
 }
 
@@ -95,8 +103,12 @@ test {
     _ = @import("logwin.zig");
     _ = @import("net.zig");
     _ = @import("paths.zig");
-    _ = @import("pgdb.zig");
-    _ = @import("pgwire.zig");
+    _ = @import("dbdir.zig");
+    _ = @import("mywire.zig");
+    _ = @import("sql.zig");
+    _ = @import("server.zig");
+    _ = @import("commands.zig");
+    _ = @import("apk.zig");
     _ = @import("layer.zig");
     _ = @import("https.zig");
     _ = @import("roots.zig");
