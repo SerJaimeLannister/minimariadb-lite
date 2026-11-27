@@ -37,7 +37,7 @@ try {
   };
   const type = async (s) => { await p.keyboard.type(s, { delay: 5 }); await p.keyboard.press('Enter'); };
   const t0 = Date.now();
-  const prompt = /~ #\s*$/m;
+  const prompt = /~ #\s*$/;
   await until(prompt, 180000);
   console.log(`shell after ${(Date.now() - t0) / 1000}s`);
   await p.getByRole('button', { name: 'Run demo query' }).click();
@@ -46,6 +46,8 @@ try {
   await until(prompt, 60000);
   await type(`minimariadb app.mariadb "CREATE TABLE proof (id INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB; INSERT INTO proof VALUES (NULL); SELECT id AS proof_id FROM proof"`);
   await until(/\|\s*1\s*\|/, 60000);
+  // The result can appear before the client exits and ash takes input again.
+  await until(prompt, 60000);
   await type('minimariadb status app.mariadb');
   await until(/app\.mariadb: running/, 60000);
   if (shot) await p.screenshot({ path: shot });
